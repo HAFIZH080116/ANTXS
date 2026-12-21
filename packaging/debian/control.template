@@ -1,0 +1,12 @@
+Package: antxs
+Version: __VERSION__
+Section: net
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.11), python3-typer, python3-rich, python3-pydantic, python3-yaml, python3-httpx, python3-cryptography, python3-defusedxml
+Recommends: python3-fastapi, python3-uvicorn, python3-jinja2, python3-reportlab, nmap, httpx-toolkit, whatweb, nuclei, nikto, sslscan, testssl.sh, trivy, syft, gitleaks, lynis
+Maintainer: ANTXS Engineering Team <local-only@localhost>
+Description: Unified Cyber Security Assessment Platform (local-first)
+ ANTXS adalah platform asesmen keamanan siber modular berbasis Python
+ untuk Kali Linux dengan prinsip local-first dan privacy-first.
+ Tidak mengandung telemetri, upload kode sumber, maupun cloud AI.

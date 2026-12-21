@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ANTXS — Local Security Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo-mark">AX</span>
+        <div>
+          <h1>ANTXS Dashboard</h1>
+          <p class="subtitle">Local-First · Offline · Tanpa Telemetri</p>
+        </div>
+      </div>
+      <div class="meta-badge" id="version-badge">v1.1.0</div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview">Ringkasan &amp; Riwayat</button>
+      <button class="tab" data-tab="findings">Temuan &amp; Remediasi</button>
+      <button class="tab" data-tab="compare">Perbandingan Scan</button>
+      <button class="tab" data-tab="tools">Status Alat</button>
+    </nav>
+
+    <main>
+      <section id="tab-overview" class="panel active">
+        <div class="kpi-grid" id="kpi-grid"></div>
+        <div class="card card-gap">
+          <h2>Distribusi Kategori (Scan Terbaru)</h2>
+          <div id="category-tags" class="tag-row">
+            <span class="muted">Belum ada data kategori.</span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Riwayat Pemindaian Lokal</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Scan ID</th>
+                  <th>Target</th>
+                  <th>Profil</th>
+                  <th>Status</th>
+                  <th>Temuan</th>
+                  <th>Laporan</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="scans-tbody">
+                <tr><td colspan="7" class="muted">Memuat riwayat lokal...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-findings" class="panel">
+        <div class="card card-gap">
+          <h2>Korelasi Risiko &amp; Status Engine</h2>
+          <div id="correlation-container">
+            <p class="muted">Pilih pemindaian dari tab Riwayat untuk melihat grup korelasi dan engine.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="section-head">
+            <h2 id="findings-heading">Temuan Keamanan</h2>
+            <div class="report-links" id="active-report-links"></div>
+          </div>
+          <div id="findings-container" class="findings-list">
+            <p class="muted">Pilih pemindaian dari tab Riwayat untuk meninjau temuan.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-compare" class="panel">
+        <div class="card">
+          <h2>Perbandingan Riwayat Pemindaian Lokal</h2>
+          <div class="compare-controls">
+            <label>Base Scan <select id="compare-base"></select></label>
+            <label>Target Scan <select id="compare-target"></select></label>
+            <button class="btn" id="compare-btn">Bandingkan</button>
+          </div>
+          <div id="compare-result">
+            <p class="muted">Pilih dua pemindaian lokal lalu klik Bandingkan.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-tools" class="panel">
+        <div class="card">
+          <h2>Inventaris Engine &amp; Adapter Keamanan</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nama</th>
+                  <th>Kategori</th>
+                  <th>Status</th>
+                  <th>Versi</th>
+                  <th>Catatan</th>
+                </tr>
+              </thead>
+              <tbody id="tools-tbody">
+                <tr><td colspan="5" class="muted">Memuat daftar alat...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      ANTXS — Simple to Use. Powerful Under the Hood. | Hanya berjalan pada loopback lokal (127.0.0.1).
+    </footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
