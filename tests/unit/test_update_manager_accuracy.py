@@ -188,7 +188,7 @@ def test_never_generates_generic_apt_command_for_unmapped_or_non_apt_tools(tmp_p
         _make_tool(
             "semgrep",
             binary="semgrep",
-            binary_path="/home/kali/.local/bin/semgrep",
+            binary_path=str(tmp_path / ".local" / "bin" / "semgrep"),
             version="1.90.0",
         ),
         _make_tool("gosec", binary="gosec", binary_path="/usr/local/bin/gosec", version="2.20.0"),

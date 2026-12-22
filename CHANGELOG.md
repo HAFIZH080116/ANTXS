@@ -2,6 +2,15 @@
 
 Semua perubahan penting pada proyek ANTXS dicatat dalam berkas ini.
 
+## [Unreleased]
+
+### Perbaikan Kualitas Deteksi TLS (Pascarilis v1.1.0)
+- **SSLScan Adapter (`adapters/network/tls_tools.py`):** Menambahkan `category="tls"`, `detection_method="sslscan_xml_protocol"` / `"sslscan_xml_cipher"`, status `SUSPECTED`, evidence atribut XML eksplisit, dan `raw_metadata` terstruktur (tanpa menyimpan XML mentah). Protokol nonaktif dan TLS 1.2/1.3 tidak menghasilkan temuan deprecated protocol.
+- **testssl.sh Adapter (`adapters/network/tls_tools.py`):** Menambahkan `category="tls"`, `detection_method="testssl_json_check"`, status `SUSPECTED`, `raw_metadata` (`id`, `severity`, `finding`, `port`), interpretasi pasangan `(id, finding)` (`offered` vs `not offered`), serta mengabaikan `WARN` dan `FATAL` sebagai security findings.
+- **Built-in TLS Engine (`engines/tls_engine.py`):** Menyeragamkan `category="tls"`, memisahkan `detection_method="tls_socket_handshake"` dan `"x509_certificate_inspection"`, melengkapi `raw_metadata` teknis yang aman, serta memperjelas bahwa handshake default SSL context tidak mengenumerasi seluruh versi TLS server.
+- **Pengujian Tambahan:** Menambahkan 5 pengujian TLS baru (`tests/unit/test_adapters.py` +2, `tests/unit/test_tls_engine.py` +3) — total suite terbaru diverifikasi **78 passed** (hasil awal v1.1.0 tetap tercatat sebagai `73 passed`).
+- **Portabilitas & Hygiene Repositori:** Mengganti tautan absolut workstation (`file://`) ke tautan relatif repositori atau keterangan artefak lokal, menyamaratakan path workstation pada laporan audit dan fixture uji, serta menambahkan `.gitleaks.toml` dengan allowlist sempit untuk 4 pola sintetis terverifikasi.
+
 ## [1.1.0] — 2026-12-22
 
 ### Advanced Vulnerability Detection Engine

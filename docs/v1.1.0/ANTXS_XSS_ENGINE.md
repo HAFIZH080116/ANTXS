@@ -1,6 +1,6 @@
 # ANTXS Advanced XSS Detection Engine (`antxs-xss-engine`)
 
-Modul: [xss_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/xss_engine.py)
+Modul: [xss_engine.py](../../src/antxs/engines/xss_engine.py)
 
 ## Kemampuan Deteksi
 1. **Analisis AST Python (`ast_python`):**
