@@ -1,0 +1,35 @@
+name: Bug Report
+description: Laporkan bug non-keamanan atau masalah fungsional pada ANTXS.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Perhatian Keamanan:** JANGAN gunakan form publik ini untuk melaporkan kerentanan keamanan, kredensial, `.env`, atau hasil scan nyata. Lihat [SECURITY.md](../../SECURITY.md) untuk pelaporan privat.
+  - type: textarea
+    id: description
+    attributes:
+      label: Deskripsi Masalah
+      description: Jelaskan bug yang ditemukan secara singkat dan jelas.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Langkah Reproduksi Aman
+      description: Gunakan fixture lokal atau perintah tanpa target eksternal sensitif.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Lingkungan
+      placeholder: "ANTXS v1.1.0, Kali Linux Rolling, Python 3.14"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Perilaku yang Diharapkan vs Aktual
+    validations:
+      required: true

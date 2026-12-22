@@ -68,6 +68,19 @@ def _is_metadata_ip(ip: IPAddress) -> bool:
     return _unwrap_ip(ip) in METADATA_IPS
 
 
+def _cidr_contains_metadata(net: IPNetwork) -> IPAddress | None:
+    """Return the first cloud metadata IP contained within a CIDR network (IPv4, IPv6, or v4-mapped IPv6)."""
+    for meta_ip in METADATA_IPS:
+        u_meta = _unwrap_ip(meta_ip)
+        if u_meta.version == net.version and u_meta in net:
+            return u_meta
+        if isinstance(net, ipaddress.IPv6Network) and isinstance(u_meta, ipaddress.IPv4Address):
+            mapped = ipaddress.IPv6Address(f"::ffff:{u_meta}")
+            if mapped in net:
+                return mapped
+    return None
+
+
 def _url_matches_allowed_prefix(target_url: str, allowed_url: str) -> bool:
     """Match URL allowlist entry strictly by scheme, host, port, and path boundary."""
     t = urlparse(target_url)
@@ -316,6 +329,12 @@ class ScopeManager:
                 net = ipaddress.ip_network(target, strict=False)
             except ValueError as exc:
                 raise ScopeError(f"Format CIDR tidak valid: {target}") from exc
+            contained_meta = _cidr_contains_metadata(net)
+            if contained_meta is not None:
+                raise ScopeError(
+                    f"Rentang CIDR {net} memuat alamat metadata cloud ({contained_meta}) yang dilarang keras demi keamanan.",
+                    hint="Kecualikan alamat layanan metadata cloud dari target CIDR.",
+                )
             if net.num_addresses > 1024 and not self.scope.authorization_granted:
                 raise ScopeError(
                     f"Rentang CIDR terlalu besar ({net.num_addresses} alamat) tanpa otorisasi eksplisit.",

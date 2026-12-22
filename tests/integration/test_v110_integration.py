@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -195,8 +196,13 @@ def test_dashboard_compare_endpoint_and_no_innerhtml(
         )
     )
 
-    app = create_dashboard_app(engine)
-    client = TestClient(app, base_url="http://127.0.0.1:8765")
+    test_token = secrets.token_urlsafe(16)
+    app = create_dashboard_app(engine, auth_token=test_token)
+    client = TestClient(
+        app,
+        base_url="http://127.0.0.1:8765",
+        headers={"X-ANTXS-Token": test_token},
+    )
 
     ov = client.get("/api/overview")
     assert ov.status_code == 200

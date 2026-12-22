@@ -1,0 +1,6 @@
+# ANTXS Repository Code Owners
+# Maintainer tunggal: JANGAN aktifkan "Require review from Code Owners" pada ruleset
+# sebelum proyek memiliki lebih dari satu maintainer aktif (karena PR pemilik tidak dapat
+# menyetujui dirinya sendiri).
+
+* @HAFIZH080116

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Pelaporan Kerentanan Keamanan (Privat)
+    url: https://github.com/HAFIZH080116/ANTXS/blob/main/SECURITY.md
+    about: Baca panduan pelaporan kerentanan privat. Jangan memposting detail exploit di issue publik.

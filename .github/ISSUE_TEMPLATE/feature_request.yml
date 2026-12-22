@@ -1,0 +1,24 @@
+name: Feature Request
+description: Usulkan peningkatan fitur, engine defensif, atau adapter alat baru.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Ringkasan Usulan
+      description: Jelaskan fitur atau adapter yang diusulkan dan manfaatnya bagi asesmen defensif.
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Dampak Keamanan & Privasi
+      description: Pastikan usulan tidak menambahkan eksploitasi destruktif, brute-force, telemetri, atau upload data eksternal.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatif atau Catatan Tambahan
+    validations:
+      required: false
