@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from antxs.core.exceptions import ScanCancelledError
+from antxs.core.exceptions import ScanCancelledError, ScopeError
 from antxs.core.models import (
     Confidence,
     Finding,
@@ -20,6 +20,7 @@ from antxs.core.models import (
 )
 from antxs.engines.base_engine import MAX_HTTP_BODY_CHARS, HttpSnapshot
 from antxs.findings.normalizer import create_finding
+from antxs.security.http_client import create_scoped_http_transport
 from antxs.security.redaction import redact_headers, redact_text
 from antxs.security.scope import ScopeManager
 
@@ -351,10 +352,19 @@ def fetch_http_snapshot(
             raise ScanCancelledError("Pemindaian web pasif dibatalkan.")
 
     try:
+        transport = create_scoped_http_transport(
+            scope_manager,
+            allow_internal=allow_internal,
+            verify=True,
+            dns_timeout=min(timeout, 5.0),
+            cancel_event=cancel_event,
+        )
         with httpx.Client(
+            transport=transport,
             timeout=httpx.Timeout(min(timeout, 20.0)),
             follow_redirects=False,
             verify=True,
+            trust_env=False,
             headers={"User-Agent": "ANTXS-Security-Assessment/1.1 (Defensive Local Scanner)"},
         ) as client:
             current_url = url
@@ -400,6 +410,8 @@ def fetch_http_snapshot(
                 redirect_chain=redirect_chain,
             )
             return snapshot, warnings, None
+    except ScopeError as exc:
+        return None, warnings, f"Koneksi diblokir oleh kebijakan scope: {exc.message}"
     except httpx.ConnectError as exc:
         return None, warnings, f"Gagal terhubung ke {url}: {exc}"
     except httpx.TimeoutException:
@@ -513,10 +525,19 @@ def run_web_passive_scan(
     # Standard / Advanced / Deep: safe OPTIONS check & well-known metadata files (no brute-force)
     if profile in {ScanProfile.STANDARD, ScanProfile.ADVANCED, ScanProfile.DEEP}:
         try:
+            transport = create_scoped_http_transport(
+                scope_manager,
+                allow_internal=allow_internal,
+                verify=True,
+                dns_timeout=min(timeout, 5.0),
+                cancel_event=cancel_event,
+            )
             with httpx.Client(
+                transport=transport,
                 timeout=httpx.Timeout(min(timeout, 20.0)),
                 follow_redirects=False,
                 verify=True,
+                trust_env=False,
                 headers={"User-Agent": "ANTXS-Security-Assessment/1.1 (Defensive Local Scanner)"},
             ) as client:
                 _check_cancel()
@@ -578,7 +599,7 @@ def run_web_passive_scan(
                         )
                 except httpx.HTTPError:
                     pass
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ScopeError) as exc:
             warnings.append(
                 f"Pemeriksaan lanjutan OPTIONS/security.txt dilewati: {redact_text(str(exc), max_length=120)}"
             )

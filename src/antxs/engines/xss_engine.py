@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
 
+from antxs.core.exceptions import ScopeError
 from antxs.core.models import (
     Confidence,
     Finding,
@@ -29,6 +30,7 @@ from antxs.engines.base_engine import (
     iter_safe_source_files,
 )
 from antxs.findings.normalizer import create_finding
+from antxs.security.http_client import create_scoped_http_transport
 from antxs.security.redaction import redact_text
 
 TOOL_NAME = "antxs-xss-engine"
@@ -399,12 +401,23 @@ def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding],
 
     asset = context.target.host or context.target.normalized
     marker = f"antxsref{uuid.uuid4().hex[:10]}"
+    delay = min(1.0 / max(context.rate_limit_rps, 0.1), 2.0)
+    sent_any = False
 
     try:
+        transport = create_scoped_http_transport(
+            context.scope_manager,
+            allow_internal=context.allow_internal,
+            verify=True,
+            dns_timeout=min(context.timeout, 5.0),
+            cancel_event=context.cancel_event,
+        )
         with httpx.Client(
+            transport=transport,
             timeout=httpx.Timeout(min(context.timeout, 10.0)),
             follow_redirects=False,
             verify=True,
+            trust_env=False,
             headers={"User-Agent": "ANTXS-Security-Assessment/1.1 (Safe Marker Check)"},
         ) as client:
             for idx, (param_name, _old_val) in enumerate(params[:5]):
@@ -420,6 +433,10 @@ def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding],
                 )
                 if not in_scope:
                     continue
+                if sent_any:
+                    time.sleep(delay)
+                    context.check_cancelled()
+                sent_any = True
                 tested += 1
                 resp = client.get(test_url)
                 if "html" not in resp.headers.get("content-type", "").lower():
@@ -462,7 +479,7 @@ def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding],
                             cwe_ids=["CWE-79"],
                         )
                     )
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ScopeError):
         return findings, tested
 
     return findings, tested

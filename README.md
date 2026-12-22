@@ -66,7 +66,7 @@ Lihat panduan lengkap di [docs/installation/INSTALLATION.md](docs/installation/I
 - [Jaminan Privasi](docs/privacy/PRIVACY_GUARANTEES.md)
 - [Pemecahan Masalah (Troubleshooting)](docs/user-guide/TROUBLESHOOTING.md)
 - [Panduan Pengembangan](docs/development/DEVELOPMENT.md)
-- [SECURITY.md](SECURITY.md) | [PRIVACY.md](PRIVACY.md) | [CHANGELOG.md](CHANGELOG.md)
+- [SECURITY.md](SECURITY.md) | [PRIVACY.md](PRIVACY.md) | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | [CONTRIBUTING.md](CONTRIBUTING.md) | [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -74,6 +74,9 @@ Lihat panduan lengkap di [docs/installation/INSTALLATION.md](docs/installation/I
 
 ANTXS dirancang hanya untuk **asesmen keamanan defensif** pada sistem, aplikasi, API, dan kode sumber yang Anda miliki atau memiliki otorisasi eksplisit. Alat eksploitasi aktif, brute-force, DoS, dan ekstraksi data dinonaktifkan dari eksekusi otomatis demi keamanan. Tidak ada pemindai otomatis yang dapat menjamin ketiadaan seluruh kerentanan.
 
-## Lisensi
+## Lisensi & Alat Pihak Ketiga
 
-[MIT License](LICENSE).
+- Kode sumber ANTXS dilisensikan di bawah **[MIT License](LICENSE)**.
+- Lisensi MIT **hanya mencakup kode ANTXS** — bukan alat keamanan eksternal yang dipanggil melalui adapter (seperti `nmap`, `nuclei`, `testssl.sh`, `sslscan`, `semgrep`, `trivy`, `gitleaks`, dll.).
+- Alat eksternal tersebut **tidak didistribusikan bersama ANTXS** dan tetap tunduk pada lisensi masing-masing vendor/proyek (mis. GPL-2.0, GPL-3.0, LGPL-2.1, NPSL, Apache-2.0, atau MIT).
+- Pengguna bertanggung jawab mematuhi lisensi alat pihak ketiga, hukum setempat, serta otorisasi tertulis target.
