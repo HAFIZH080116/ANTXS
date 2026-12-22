@@ -555,10 +555,18 @@ def dashboard_cmd(
         )
         raise typer.Exit(code=1) from exc
 
+    import secrets
+
     engine = _engine()
-    fastapi_app = create_dashboard_app(engine)
-    console.print(f"[bold cyan]ANTXS Dashboard lokal aktif di:[/bold cyan] http://{host}:{port}")
-    console.print("[dim]Hanya terikat ke loopback lokal. Tekan Ctrl+C untuk berhenti.[/dim]")
+    session_token = secrets.token_urlsafe(32)
+    fastapi_app = create_dashboard_app(engine, auth_token=session_token)
+    console.print(
+        f"[bold cyan]ANTXS Dashboard lokal aktif di:[/bold cyan] http://{host}:{port}/#token={session_token}"
+    )
+    console.print(
+        "[dim]Token sesi sementara hanya disimpan di memori (tidak dicatat ke log atau disk). "
+        "Hanya terikat ke loopback lokal. Tekan Ctrl+C untuk berhenti.[/dim]"
+    )
     uvicorn.run(fastapi_app, host=host, port=port, log_level="warning")
 
 

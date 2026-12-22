@@ -6,6 +6,7 @@ import ast
 import base64
 import datetime
 import json
+import secrets
 import socket
 import ssl
 import stat
@@ -169,7 +170,11 @@ def test_dashboard_rejects_empty_host_null_origin_and_userinfo_origin(
         )
     )
     fid = scan.findings[0].finding_id
-    client = TestClient(create_dashboard_app(engine))
+    test_token = secrets.token_urlsafe(16)
+    client = TestClient(
+        create_dashboard_app(engine, auth_token=test_token),
+        headers={"X-ANTXS-Token": test_token},
+    )
 
     # IPv6 loopback host accepted
     assert client.get("/api/overview", headers={"host": "[::1]:8765"}).status_code == 200

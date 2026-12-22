@@ -228,11 +228,65 @@ async function loadTools() {
   });
 }
 
+let _dashToken = "";
+
+function showAuthError(message) {
+  const grid = document.getElementById("kpi-grid");
+  if (grid) {
+    grid.replaceChildren(el("div", { className: "card" }, [el("p", { className: "muted", text: message })]));
+  }
+  const tbody = document.getElementById("scans-tbody");
+  if (tbody) {
+    tbody.replaceChildren(el("tr", {}, [el("td", { colspan: "7", className: "muted", text: message })]));
+  }
+  const toolsBody = document.getElementById("tools-tbody");
+  if (toolsBody) {
+    toolsBody.replaceChildren(el("tr", {}, [el("td", { colspan: "5", className: "muted", text: message })]));
+  }
+}
+
+async function initSession() {
+  const hash = window.location.hash || "";
+  if (!hash.startsWith("#token=")) {
+    showAuthError("Autentikasi diperlukan. Buka URL lengkap yang dicetak oleh perintah `antxs dashboard`.");
+    return false;
+  }
+  try {
+    _dashToken = decodeURIComponent(hash.slice(7)).trim();
+  } catch {
+    _dashToken = "";
+  }
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  if (!_dashToken) {
+    showAuthError("Token sesi dashboard tidak valid atau kosong.");
+    return false;
+  }
+  try {
+    const authRes = await fetch("/api/auth", {
+      method: "POST",
+      headers: { "X-ANTXS-Token": _dashToken },
+    });
+    if (!authRes.ok) {
+      _dashToken = "";
+      showAuthError("Autentikasi dashboard gagal (token ditolak). Jalankan ulang `antxs dashboard`.");
+      return false;
+    }
+    return true;
+  } catch {
+    _dashToken = "";
+    showAuthError("Gagal menghubungi endpoint autentikasi dashboard lokal.");
+    return false;
+  }
+}
+
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 document.getElementById("compare-btn").addEventListener("click", runCompare);
 
-loadOverview();
-loadScans();
-loadTools();
+initSession().then((authenticated) => {
+  if (!authenticated) return;
+  loadOverview();
+  loadScans();
+  loadTools();
+});

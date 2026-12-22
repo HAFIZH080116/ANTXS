@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -99,7 +100,11 @@ def test_dashboard_security_headers_and_routes(tmp_path: Path, monkeypatch: obje
     )
     fid = scan.findings[0].finding_id
 
-    client = TestClient(create_dashboard_app(engine))
+    test_token = secrets.token_urlsafe(16)
+    client = TestClient(
+        create_dashboard_app(engine, auth_token=test_token),
+        headers={"X-ANTXS-Token": test_token},
+    )
     home = client.get("/")
     assert home.status_code == 200
     assert "Content-Security-Policy" in home.headers
