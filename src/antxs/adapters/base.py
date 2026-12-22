@@ -244,6 +244,10 @@ class ToolAdapter(abc.ABC):
     ) -> list[Finding]:
         """Parse tool output into normalized ANTXS Finding instances safely."""
 
+    def get_working_dir(self, target: ResolvedTarget) -> Path | None:
+        """Return optional validated working directory for adapters scanning relative paths."""
+        return None
+
     def execute(
         self,
         target: ResolvedTarget,
@@ -295,10 +299,21 @@ class ToolAdapter(abc.ABC):
                     error_message=f"Gagal menyusun perintah {self.metadata.display_name}: {exc}",
                 )
 
+            work_dir = self.get_working_dir(target)
+            if work_dir is not None and not work_dir.is_dir():
+                return ToolExecutionResult(
+                    tool_name=self.metadata.name,
+                    tool_version=info.version,
+                    success=False,
+                    duration_seconds=round(time.monotonic() - start, 3),
+                    error_message=f"Direktori target tidak valid atau tidak ditemukan: {work_dir}",
+                )
+
             try:
                 res = run_safe_subprocess(
                     cmd,
                     timeout=timeout,
+                    cwd=work_dir,
                     isolate_home=True,
                     cancel_event=cancel_event,
                 )

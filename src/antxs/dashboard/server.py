@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -28,8 +29,11 @@ class ReviewUpdateRequest(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
-def create_dashboard_app(engine: ANTXSEngine) -> FastAPI:
-    """Create a hardened offline FastAPI app serving only local ANTXS data."""
+def create_dashboard_app(engine: ANTXSEngine, *, auth_token: str) -> FastAPI:
+    """Create a hardened offline FastAPI app requiring a non-empty local session token."""
+    if not isinstance(auth_token, str) or not auth_token.strip():
+        raise ValueError("auth_token dashboard wajib diisi dan tidak boleh kosong.")
+
     app = FastAPI(
         title="ANTXS Local Dashboard",
         version=__version__,
@@ -37,6 +41,12 @@ def create_dashboard_app(engine: ANTXSEngine) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+
+    def _is_authorized(request: Request) -> bool:
+        hdr_tok = request.headers.get("x-antxs-token", "")
+        cookie_tok = request.cookies.get("antxs_dash_token", "")
+        candidate = hdr_tok or cookie_tok
+        return bool(candidate) and secrets.compare_digest(candidate, auth_token)
 
     @app.middleware("http")
     async def security_headers_and_host_guard(request: Request, call_next: Any) -> Any:
@@ -72,8 +82,20 @@ def create_dashboard_app(engine: ANTXSEngine) -> FastAPI:
                 ):
                     return JSONResponse({"detail": "Origin tidak diizinkan."}, status_code=403)
 
+        # Mandatory fail-closed session token guard for all API and report routes
+        path = request.url.path
+        if (
+            (path.startswith("/api/") or path.startswith("/reports/"))
+            and path != "/api/auth"
+            and not _is_authorized(request)
+        ):
+            return JSONResponse(
+                {"detail": "Token sesi dashboard tidak ada atau tidak valid."},
+                status_code=401,
+            )
+
         response = await call_next(request)
-        if request.url.path.startswith("/reports/") and request.url.path.endswith("/html"):
+        if path.startswith("/reports/") and path.endswith("/html"):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
             )
@@ -94,6 +116,21 @@ def create_dashboard_app(engine: ANTXSEngine) -> FastAPI:
     async def index() -> HTMLResponse:
         html_file = _TEMPLATE_DIR / "index.html"
         return HTMLResponse(html_file.read_text(encoding="utf-8"))
+
+    @app.post("/api/auth")
+    async def api_auth(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-antxs-token", "")
+        if not supplied or not secrets.compare_digest(supplied, auth_token):
+            return JSONResponse({"detail": "Token sesi tidak valid."}, status_code=401)
+        resp = JSONResponse({"status": "ok", "auth_required": True})
+        resp.set_cookie(
+            key="antxs_dash_token",
+            value=auth_token,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        return resp
 
     @app.get("/api/overview")
     async def api_overview() -> dict[str, Any]:
