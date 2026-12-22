@@ -1,10 +1,10 @@
 # Autentikasi, Otorisasi, CSRF/Headers, & SSRF ANTXS v1.1.0
 
 Modul:
-- [auth_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/auth_engine.py)
-- [access_control_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/access_control_engine.py)
-- [request_security_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/request_security_engine.py)
-- [ssrf_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/ssrf_engine.py)
+- [auth_engine.py](../../src/antxs/engines/auth_engine.py)
+- [access_control_engine.py](../../src/antxs/engines/access_control_engine.py)
+- [request_security_engine.py](../../src/antxs/engines/request_security_engine.py)
+- [ssrf_engine.py](../../src/antxs/engines/ssrf_engine.py)
 
 ## Authentication Security (`antxs-auth-engine`)
 - Memeriksa konfigurasi penonaktifan verifikasi tanda tangan JWT (`verify_signature: False`), allowlist `algorithms` yang memuat `'none'`, hashing kata sandi lemah (`MD5`/`SHA1`), pembuatan token reset/OTP dengan PRNG non-kriptografis (`random`/`Math.random`), serta pesan error yang berpotensi membedakan akun terdaftar.

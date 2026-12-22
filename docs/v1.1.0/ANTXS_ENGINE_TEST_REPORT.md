@@ -26,3 +26,9 @@ Lingkungan: Kali GNU/Linux Rolling 2026.3, Python 3.14.10, SQLite 3.53.4
 
 ## 3. Catatan
 Hasil ini tidak mengklaim ketiadaan seluruh kerentanan atau cakupan penuh OWASP. Pengujian dinamis terhadap target nyata harus selalu didahului izin eksplisit.
+
+## 4. Validasi Tambahan Kualitas Deteksi TLS (Pasca-Laporan Awal)
+Setelah laporan pengujian awal v1.1.0 (`73 passed in 35.21s`), dilakukan perbaikan kualitas deteksi TLS pada `src/antxs/adapters/network/tls_tools.py` dan `src/antxs/engines/tls_engine.py` beserta 5 pengujian tambahan:
+- `tests/unit/test_adapters.py` (+2 tes): matriks protokol & cipher SSLScan (TLS 1.0/1.1/1.2/1.3, enabled/disabled, metadata tanpa XML mentah) dan interpretasi `(id, finding)` serta pengabaian `WARN`/`FATAL` pada `testssl.sh`.
+- `tests/unit/test_tls_engine.py` (+3 tes baru): kategori `tls`, `detection_method` (`tls_socket_handshake` vs `x509_certificate_inspection`), `raw_metadata` aman, dan disclaimer bahwa handshake tidak mengenumerasi seluruh versi TLS server.
+- Verifikasi ulang keseluruhan suite pascaperubahan TLS mencapai **78 passed** (`rc=0`; `73` hasil awal + `5` tes tambahan TLS). Catatan historis pengujian awal v1.1.0 tetap dipertahankan sebagai `73 passed`.

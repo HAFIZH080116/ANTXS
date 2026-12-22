@@ -1,0 +1,33 @@
+# Narrow Gitleaks configuration for ANTXS (Gitleaks 8.26+)
+# Extends all built-in rules without weakening global sensitivity.
+# Only exact, manually verified synthetic patterns and regex definitions are allowlisted.
+
+title = "ANTXS Gitleaks Policy"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Regex pattern literal defining PEM private key header redaction (not a real key)"
+condition = "AND"
+paths = ['''^src/antxs/security/redaction\.py$''']
+regexTarget = "line"
+regexes = ['''-----BEGIN \[A-Z0-9 \]\*PRIVATE KEY-----''']
+
+[[allowlists]]
+description = "Synthetic dummy GitHub PAT used solely to verify secret redaction in unit tests"
+condition = "AND"
+paths = ['''^tests/unit/test_engines\.py$''']
+regexes = ['''^ghp_123456789012345678901234567890123456$''']
+
+[[allowlists]]
+description = "Synthetic dummy JWT used solely to verify JWT redaction in unit tests"
+condition = "AND"
+paths = ['''^tests/unit/test_privacy_redaction\.py$''']
+regexes = ['''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.signaturepart12345$''']
+
+[[allowlists]]
+description = "Synthetic dummy Google API key used solely to verify redaction in hardening tests"
+condition = "AND"
+paths = ['''^tests/security/test_v101_hardening\.py$''']
+regexes = ['''^AIzaSyDummyTestKey12345678901234567890123$''']
