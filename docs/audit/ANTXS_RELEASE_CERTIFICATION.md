@@ -7,8 +7,8 @@
 ## Preservasi Baseline & Artefak
 - `backups/antxs-v1.0.0-baseline-src.tar.gz` (`0600`): utuh.
 - `backups/antxs-v1.0.1-baseline-src.tar.gz` (`0600`, SHA-256 `6688ccf2c13cac653b586153e7052542369db05d6235c11fdfce9531b53091a6`): baru dibuat & utuh.
-- [release-artifacts/](file:///home/kali/DEVELOPER/ANTXS/release-artifacts) (v1.0.0): seluruh 5 berkas lolos `sha256sum -c SHA256SUMS` (`OK`).
-- [release-artifacts/v1.0.1/](file:///home/kali/DEVELOPER/ANTXS/release-artifacts/v1.0.1) (v1.0.1): seluruh 5 berkas (`wheel`, `tar.gz`, `.deb`, SBOM CycloneDX 1.5, `RELEASE_NOTES.md`) lolos `sha256sum -c SHA256SUMS` (`OK`), berisi 5 aset dashboard, bebas `.env`/kunci/DB/`backups/`.
+- `release-artifacts/` (v1.0.0): seluruh 5 berkas lolos `sha256sum -c SHA256SUMS` (`OK`). Artefak disimpan di workspace lokal dan tidak disertakan dalam source repository GitHub.
+- `release-artifacts/v1.0.1/` (v1.0.1): seluruh 5 berkas (`wheel`, `tar.gz`, `.deb`, SBOM CycloneDX 1.5, `RELEASE_NOTES.md`) lolos `sha256sum -c SHA256SUMS` (`OK`), berisi 5 aset dashboard, bebas `.env`/kunci/DB/`backups/`. Artefak disimpan di workspace lokal dan tidak disertakan dalam source repository GitHub.
 
 ## Uji Installer & Uninstaller
 - `ANTXS_VENV_DIR=/tmp/antxs-v102-inst bash scripts/install.sh`: berhasil memasang `ANTXS v1.0.1` dengan `INSTALL_PERMS_CLEAN` (`0` berkas `/0022`).

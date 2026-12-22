@@ -1,8 +1,8 @@
 # Engine Korelasi Temuan & Prioritisasi Risiko ANTXS v1.1.0
 
 Modul:
-- [correlation.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/findings/correlation.py)
-- [risk.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/findings/risk.py)
+- [correlation.py](../../src/antxs/findings/correlation.py)
+- [risk.py](../../src/antxs/findings/risk.py)
 
 ## Tujuan
 Menghubungkan temuan individual yang saling memperkuat menjadi rantai risiko kontekstual yang transparan, tanpa menghapus bukti asli maupun melebih-lebihkan keterbuktian eksploitasi.

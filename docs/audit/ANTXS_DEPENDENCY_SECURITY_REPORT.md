@@ -5,7 +5,7 @@
 - **Ruang Lingkup:** `.venv/pyvenv.cfg`, `pyproject.toml`, `pip list --local`, `pip show antxs`, `pip check`, `/usr/share/python-wheels`, dan uji isolasi `/tmp/antxs-v102-isolated`.
 
 ## 1. Status Lingkungan `.venv/` Saat Ini
-- `include-system-site-packages = true` (Python `3.14.10`, `sys.prefix=/home/kali/DEVELOPER/ANTXS/.venv`, `sys.base_prefix=/usr`).
+- `include-system-site-packages = true` (Python `3.14.10`, `sys.prefix=$PROJECT_ROOT/.venv`, `sys.base_prefix=/usr`).
 - `pip list --local`: `antxs 1.0.1` (editable) dan `pip 26.2.2`.
 - `pip show antxs`: `Requires: cryptography, httpx, pydantic, PyYAML, rich, typer`.
 - `pip check`: **0 konflik** pada 32 dependensi langsung/transitif ANTXS (254 baris error berasal dari paket Kali global di luar ANTXS).
@@ -22,4 +22,4 @@
 - Catatan penting: hasil `pip check` hanya memvalidasi kecocokan requirement antar paket, **bukan** bebas CVE.
 
 ## 4. Bukti Inventaris SBOM
-- SBOM CycloneDX 1.5 lokal tersedia pada [antxs-1.0.1-sbom.cdx.json](file:///home/kali/DEVELOPER/ANTXS/release-artifacts/v1.0.1/antxs-1.0.1-sbom.cdx.json) (31 komponen langsung dan transitif).
+- SBOM CycloneDX 1.5 lokal tersedia pada `release-artifacts/v1.0.1/antxs-1.0.1-sbom.cdx.json` (31 komponen langsung dan transitif). Artefak ini disimpan di workspace lokal dan tidak disertakan dalam source repository GitHub.
