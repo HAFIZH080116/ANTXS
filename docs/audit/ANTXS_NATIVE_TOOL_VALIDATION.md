@@ -9,7 +9,7 @@
 | Alat | Perintah Uji | Hasil Aktual | Status Akhir |
 |---|---|---|---|
 | **Nmap** | `nmap --version` & `nmap -sV 127.0.0.1` | Exit `126`: `/usr/bin/nmap: 8: exec: /usr/lib/nmap/nmap: Operation not permitted`; `dpkg` mencatat `7.993+dfsg-1kali1`. | **RESTRICTED / BLOCKED** (sandbox) |
-| **Nuclei** | `nuclei -version` & cek direktori template | Binary `v3.11.1` berjalan dengan `HOME` terisolasi; `/usr/share/nuclei-templates`, `/root/nuclei-templates`, `/home/kali/nuclei-templates`, `/home/kali/.local/nuclei-templates` tidak ada. | **BLOCKED (templates missing)** |
+| **Nuclei** | `nuclei -version` & cek direktori template | Binary `v3.11.1` berjalan dengan `HOME` terisolasi; `/usr/share/nuclei-templates`, `/root/nuclei-templates`, `$HOME/nuclei-templates`, `$HOME/.local/nuclei-templates` tidak ada. | **BLOCKED (templates missing)** |
 | **Lynis** | `lynis --version < /dev/null` | Versi `3.1.7` terbaca; peringatan keamanan ownership `nobody (UID 65534)` pada `/usr/share/lynis/include/functions`. Audit host penuh tidak dijalankan di sandbox. | **NOT_TESTED** (host audit) |
 | **Gitleaks** | `antxs scan tests/fixtures --profile standard --offline --tools gitleaks` | `status=ok`, `0.053s`, `version_placeholder` (`dpkg`: `8.26.0-1+b1`). | **VERSION_PLACEHOLDER** (integrasi lokal OK) |
 | **Trivy** | `antxs scan tests/fixtures --profile standard --offline --tools trivy` | `status=ok`, `0.103s`, `version_placeholder` (`dpkg`: `0.76.0-0kali1`). | **VERSION_PLACEHOLDER** (integrasi lokal OK) |

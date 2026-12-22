@@ -1,8 +1,8 @@
 # Keamanan Cookie & Sesi ANTXS v1.1.0
 
 Modul:
-- [cookie_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/cookie_engine.py)
-- [session_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/session_engine.py)
+- [cookie_engine.py](../../src/antxs/engines/cookie_engine.py)
+- [session_engine.py](../../src/antxs/engines/session_engine.py)
 
 ## Cookie Security Engine (`antxs-cookie-engine`)
 Memeriksa setiap header `Set-Cookie` secara independen menggunakan `parse_set_cookie()` yang **langsung membuang nilai cookie** sehingga nilai asli tidak pernah disimpan di memori, log, terminal, maupun laporan:

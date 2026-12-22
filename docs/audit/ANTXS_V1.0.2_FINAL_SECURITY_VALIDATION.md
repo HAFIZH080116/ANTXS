@@ -2,7 +2,7 @@
 
 - **Tanggal Asesmen:** 2026-12-22
 - **Tujuan:** Validasi akhir keamanan, isolasi lingkungan, pengujian regresi, dan sertifikasi rilis lokal pada baseline ANTXS v1.0.1 menuju keputusan rilis v1.0.2.
-- **Ruang Lingkup:** Seluruh workspace `/home/kali/DEVELOPER/ANTXS` (`src/`, `tests/`, `scripts/`, `packaging/`, `docs/`, `release-artifacts/`, `data/`, `reports/`, `backups/`).
+- **Ruang Lingkup:** Seluruh workspace `$PROJECT_ROOT` (`src/`, `tests/`, `scripts/`, `packaging/`, `docs/`, `release-artifacts/`, `data/`, `reports/`, `backups/`).
 - **Metodologi:** Pemeriksaan read-only kode sumber, audit izin filesystem, eksekusi ulang penuh `pytest`, `pylint`, pemeriksaan ketersediaan alat (`apt-cache policy`), uji isolasi venv `/tmp/antxs-v102-isolated`, uji adapter lokal aman, uji integritas/backup SQLite pada salinan sementara, dan uji installer/uninstaller di `/tmp/antxs-v102-inst`.
 
 ## File yang Diperiksa

@@ -1,6 +1,6 @@
 # ANTXS Injection & Input Validation Engine (`antxs-injection-engine`)
 
-Modul: [injection_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/injection_engine.py)
+Modul: [injection_engine.py](../../src/antxs/engines/injection_engine.py)
 
 ## Kemampuan Deteksi
 1. **Analisis AST Python (`ast_python`):**

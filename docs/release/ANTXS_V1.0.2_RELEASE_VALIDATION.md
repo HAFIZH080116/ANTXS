@@ -6,7 +6,7 @@
 - **Versi Target / Dirilis Lokal:** **`1.0.2`** (*Security Remediation Release*)
 - **Tanggal Build & Validasi:** 2026-12-22
 - **Platform:** Kali GNU/Linux Rolling (`2026.3`, Kernel `7.2.15+kali-amd64`, `x86_64`), Python `3.14.10`, SQLite `3.53.4`
-- **Lokasi Artefak:** [release-artifacts/v1.0.2/](file:///home/kali/DEVELOPER/ANTXS/release-artifacts/v1.0.2) (artefak `v1.0.0` dan `v1.0.1` dipertahankan utuh).
+- **Lokasi Artefak:** `release-artifacts/v1.0.2/` (disimpan di workspace lokal dan tidak disertakan dalam source repository GitHub; artefak lokal `v1.0.0` dan `v1.0.1` dipertahankan utuh).
 
 ## 2. Metadata Versi (Tersinkronisasi)
 - `src/antxs/__init__.py` → `__version__ = "1.0.2"`

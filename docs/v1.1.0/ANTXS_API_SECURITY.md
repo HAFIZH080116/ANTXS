@@ -1,6 +1,6 @@
 # ANTXS API Security Engine (`antxs-api-engine`)
 
-Modul: [api_engine.py](file:///home/kali/DEVELOPER/ANTXS/src/antxs/engines/api_engine.py)
+Modul: [api_engine.py](../../src/antxs/engines/api_engine.py)
 
 ## Cakupan Pemeriksaan OpenAPI 3.x & Swagger 2.0
 1. **Transport:** Deteksi URL server / skema `http://` non-lokal tanpa TLS.
