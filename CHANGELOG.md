@@ -4,6 +4,17 @@ Semua perubahan penting pada proyek ANTXS dicatat dalam berkas ini.
 
 ## [Unreleased]
 
+### Hardening Keamanan Pra-Publikasi & CI (PR #2 — `2bf92f8`)
+- **Transport HTTP Ter-pin DNS (`security/http_client.py`):** Menambahkan `resolve_host_bounded()` (`BoundedSemaphore(4)`, timeout eksplisit, polling pembatalan), `ScopePinnedNetworkBackend`, dan `ScopedHTTPTransport` berbasis API publik `httpcore.ConnectionPool` (tanpa mutasi `_pool._network_backend`). Memvalidasi seluruh hasil DNS sebelum koneksi, mempertahankan header `Host`/TLS SNI, mengabaikan proxy environment, menolak UNIX socket, menambahkan cek pembatalan pasca-DNS, serta memetakan `httpcore.UnsupportedProtocol` dan `httpcore.ProxyError` ke exception `httpx`.
+- **Kompatibilitas Dependensi Transport:** Membatasi `httpx>=0.28.0,<0.29.0` (diuji `0.28.1`) dan `httpcore>=1.0.0,<1.1.0` (diuji `1.0.9`) di `pyproject.toml` dengan pemeriksaan *fail-fast* `check_http_stack_compatibility()`.
+- **Scope, Dashboard, Adapter, & XSS:** Blokir rentang CIDR yang memuat IP metadata cloud (termasuk IPv4-mapped IPv6 meski `allow_internal=True`), autentikasi dashboard *fail-closed* wajib token ephemeral non-kosong (`#token=...` → cookie `HttpOnly; SameSite=Strict`), `cwd` target tervalidasi untuk `gosec`, opt-in eksplisit registry untuk `semgrep`, penyamaran path berkas sensitif (`[SENSITIVE_FILE]`) pada `gitleaks`, serta jeda rate-limit pada safe-marker XSS.
+- **CI & Governance Open Source:** Menambahkan workflow SHA-pinned `.github/workflows/ci.yml` (`test`, `static-analysis` termasuk `pip-audit`, `secret-scan`, `package-build`), `CODE_OF_CONDUCT.md`, `.github/CODEOWNERS`, template Issue & PR, pembaruan `SECURITY.md`/`CONTRIBUTING.md`/`README.md`, serta 27 pengujian keamanan baru (`test_prepub_remediation.py`, `test_transport_security.py` — total diverifikasi **105 passed**).
+
+### Hardening Audit Kesiapan Publikasi Lanjutan
+- **DNS Pinning & Scope Check pada TLS Engine (`engines/tls_engine.py`):** Memblokir alamat metadata literal secara default dan (saat `scope_manager` diteruskan dari `ScanOrchestrator`) me-resolve DNS sekali melalui `resolve_host_bounded()`, memvalidasi seluruh IP, serta memakai kembali IP hasil pinning saat verifikasi ulang sertifikat (mencegah DNS rebinding/TOCTOU pada handshake TLS).
+- **Integritas `finding_id` & Deadline di `ScanOrchestrator` (`core/orchestrator.py`):** Menyamakan penetapan `finding_id` unik per pemindaian pada jalur `CANCELLED` (mencegah penimpaan baris temuan scan sebelumnya di SQLite) dan membuat `check_deadline()` menghentikan tahap engine bawaan berikutnya saat batas waktu total tercapai.
+- **Sinkronisasi Dokumentasi:** Memperbarui `README.md` (catatan autentikasi dashboard dan perintah pengujian) serta `PRIVACY.md` (klarifikasi perilaku `gitleaks --redact` pada berkas sensitif).
+
 ### Perbaikan Kualitas Deteksi TLS (Pascarilis v1.1.0)
 - **SSLScan Adapter (`adapters/network/tls_tools.py`):** Menambahkan `category="tls"`, `detection_method="sslscan_xml_protocol"` / `"sslscan_xml_cipher"`, status `SUSPECTED`, evidence atribut XML eksplisit, dan `raw_metadata` terstruktur (tanpa menyimpan XML mentah). Protokol nonaktif dan TLS 1.2/1.3 tidak menghasilkan temuan deprecated protocol.
 - **testssl.sh Adapter (`adapters/network/tls_tools.py`):** Menambahkan `category="tls"`, `detection_method="testssl_json_check"`, status `SUSPECTED`, `raw_metadata` (`id`, `severity`, `finding`, `port`), interpretasi pasangan `(id, finding)` (`offered` vs `not offered`), serta mengabaikan `WARN` dan `FATAL` sebagai security findings.

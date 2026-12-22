@@ -18,7 +18,7 @@ ANTXS adalah platform asesmen keamanan siber terpadu berbasis **Python**, diranc
 - **Adapter Modular Kali/Linux:** Nmap (profil aman TCP connect), WhatWeb, HTTPx Toolkit (`httpx-toolkit`, menghindari benturan dengan Python `httpx`), Katana, DNSx, Subfinder, WAFW00F, Nuclei (mengecualikan template intrusif/DoS/exploit), Nikto, OWASP ZAP, SSLScan, testssl.sh, Semgrep, Bandit, Gosec, Brakeman, Gitleaks (`--redact`), Trivy, Syft, OSV-Scanner, Grype, pip-audit, npm audit, Composer audit, Checkov, Kubescape, kube-bench, dan Lynis.
 - **Scope Manager Ketat:** Memblokir karakter berbahaya, metadata cloud (`169.254.169.254`), alamat internal/localhost (kecuali `--allow-internal`), serta redirect lintas domain di luar scope.
 - **Intelijen & Pelaporan Lokal:** Pemetaan **OWASP Top 10:2025**, **OWASP ASVS 5.0.0**, **OWASP API Security Top 10:2023**, dan **CWE**, deduplikasi lintas alat, skor prioritas risiko transparan, serta ekspor laporan **HTML**, **JSON**, **SARIF 2.1.0**, dan **PDF** sepenuhnya secara lokal.
-- **Dashboard Lokal-Only:** Berjalan ketat pada loopback `127.0.0.1` dengan CSP, perlindungan DNS-rebinding (`Host`), dan CSRF (`Origin`), tanpa CDN eksternal.
+- **Dashboard Lokal-Only:** Berjalan ketat pada loopback `127.0.0.1` dengan autentikasi token sesi ephemeral wajib (`#token=...` → cookie `HttpOnly; SameSite=Strict`, *fail-closed*), CSP, perlindungan DNS-rebinding (`Host`), dan CSRF (`Origin`), tanpa CDN eksternal.
 - **Privasi Ketat:** Zero telemetry, zero cloud AI API, zero upload kode sumber, redaksi bukti otomatis, dan izin file lokal `0600`/`0700`.
 
 ---
@@ -52,6 +52,21 @@ bash scripts/install.sh
 ```
 
 Lihat panduan lengkap di [docs/installation/INSTALLATION.md](docs/installation/INSTALLATION.md).
+
+---
+
+## Menjalankan Pengujian
+
+```bash
+python -m pytest -o addopts="-ra" -q
+mypy src/antxs/
+ruff format --check src/ tests/
+ruff check --ignore=E501 src/ tests/
+bandit -r src/antxs/
+gitleaks detect --source . --config .gitleaks.toml --redact --no-banner
+```
+
+Seluruh pengujian otomatis memakai fixture lokal, mock, dan server loopback sementara (tanpa memindai target eksternal).
 
 ---
 

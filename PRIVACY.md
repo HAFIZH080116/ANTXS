@@ -17,7 +17,7 @@ Seluruh data runtime ANTXS disimpan secara lokal (default pada `./data/` di work
 - Tidak memuat telemetri, analytics, atau error-reporting eksternal.
 - Tidak menyertakan integrasi cloud AI / LLM / embedding eksternal.
 - Tidak menjalankan sinkronisasi remote, backup tersembunyi, atau auto-update diam-diam.
-- Tidak membaca/mengekspos `.env`, `.env.local`, `.env.production`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, `credentials.json`, atau `secrets.json`.
+- Tidak membaca/mengekspos isi `.env`, `.env.local`, `.env.production`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, `credentials.json`, atau `secrets.json` pada engine kode bawaan. *(Catatan: adapter eksternal `gitleaks` tetap memindai seluruh berkas agar kebocoran kredensial tidak tersembunyi, tetapi selalu memakai `--redact` dan menyamarkan nama/path berkas sensitif menjadi `[SENSITIVE_FILE]` pada laporan.)*
 
 ## Koneksi Jaringan Keluar
 
