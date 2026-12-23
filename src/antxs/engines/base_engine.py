@@ -5,6 +5,7 @@ from __future__ import annotations
 import abc
 import os
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,11 +79,20 @@ class EngineContext:
     offline: bool = False
     authorize_active: bool = False
     cancel_event: threading.Event | None = None
+    deadline: float | None = None
     http_snapshot: HttpSnapshot | None = None
 
     def check_cancelled(self) -> None:
         if self.cancel_event is not None and self.cancel_event.is_set():
             raise ScanCancelledError("Pemindaian dibatalkan oleh pengguna.")
+
+    def remaining_seconds(self) -> float | None:
+        if self.deadline is None:
+            return None
+        return self.deadline - time.monotonic()
+
+    def is_deadline_exceeded(self) -> bool:
+        return self.deadline is not None and time.monotonic() >= self.deadline
 
 
 class DetectionEngine(abc.ABC):
@@ -97,24 +107,52 @@ class DetectionEngine(abc.ABC):
         """Execute detection strictly within context scope and return normalized findings."""
 
 
+def is_deadline_hit(
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> bool:
+    """Raise ScanCancelledError on user cancellation; return True if deadline expired."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScanCancelledError("Pemindaian kode sumber dibatalkan.")
+    return deadline is not None and time.monotonic() >= deadline
+
+
 def iter_safe_source_files(
     root: Path,
     *,
     suffixes: frozenset[str] | None = None,
     include_special: bool = False,
     cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+    deadline_hit: list[bool] | None = None,
     max_files: int = MAX_SOURCE_FILES,
     max_bytes: int = MAX_SOURCE_FILE_BYTES,
 ) -> Iterator[tuple[Path, str, str]]:
     """Yield (path, relative_path, content) while skipping sensitive files, symlinks, and oversized files."""
+
+    def _should_stop() -> bool:
+        if is_deadline_hit(cancel_event=cancel_event, deadline=deadline):
+            if deadline_hit is not None:
+                deadline_hit.append(True)
+            return True
+        return False
+
+    if _should_stop():
+        return
+
     allowed_suffixes = suffixes or SCANNABLE_SOURCE_SUFFIXES
     candidates: list[Path] = []
     if root.is_file():
         candidates = [root]
     else:
         for dirpath, dirnames, filenames in os.walk(root):
+            if _should_stop():
+                return
             dirnames[:] = sorted(d for d in dirnames if not is_ignored_scan_dir(d))
             for fname in sorted(filenames):
+                if _should_stop():
+                    return
                 if len(candidates) >= max_files:
                     break
                 candidates.append(Path(dirpath) / fname)
@@ -122,8 +160,8 @@ def iter_safe_source_files(
                 break
 
     for path in candidates:
-        if cancel_event is not None and cancel_event.is_set():
-            raise ScanCancelledError("Pemindaian kode sumber dibatalkan.")
+        if _should_stop():
+            return
         if path.is_symlink() or is_sensitive_path(path):
             continue
         lower_name = path.name.lower()
@@ -137,6 +175,8 @@ def iter_safe_source_files(
         try:
             if not path.is_file() or path.stat().st_size > max_bytes:
                 continue
+            if _should_stop():
+                return
             source = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue

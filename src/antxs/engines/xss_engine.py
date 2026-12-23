@@ -27,6 +27,7 @@ from antxs.engines.base_engine import (
     EngineContext,
     HttpSnapshot,
     detect_language_tag,
+    is_deadline_hit,
     iter_safe_source_files,
 )
 from antxs.findings.normalizer import create_finding
@@ -225,22 +226,38 @@ def _scan_python_xss_ast(rel: str, source: str, asset: str) -> list[Finding]:
     return findings
 
 
-def analyze_xss_source(
-    root: Path, *, cancel_event: threading.Event | None = None
-) -> tuple[list[Finding], int]:
-    """Inspect local source code for XSS sinks and unsafe HTML rendering patterns."""
+def _analyze_xss_source_impl(
+    root: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> tuple[list[Finding], int, bool]:
+    """Inspect local source code for XSS sinks with deadline truncation tracking."""
     findings: list[Finding] = []
     scanned = 0
-    for path, rel, source in iter_safe_source_files(root, cancel_event=cancel_event):
+    deadline_hit: list[bool] = []
+    truncated = False
+    for path, rel, source in iter_safe_source_files(
+        root,
+        cancel_event=cancel_event,
+        deadline=deadline,
+        deadline_hit=deadline_hit,
+    ):
         lang = detect_language_tag(path)
         if lang == "text":
             continue
         scanned += 1
         if lang == "python":
             findings.extend(_scan_python_xss_ast(rel, source, root.name))
+            if is_deadline_hit(cancel_event=cancel_event, deadline=deadline):
+                truncated = True
+                break
 
         lines = source.splitlines()
         for lineno, line in enumerate(lines, start=1):
+            if is_deadline_hit(cancel_event=cancel_event, deadline=deadline):
+                truncated = True
+                break
             stripped = line.strip()
             if not stripped or stripped.startswith(("#", "//")):
                 continue
@@ -270,6 +287,23 @@ def analyze_xss_source(
                             cwe_ids=cwes,
                         )
                     )
+        if truncated:
+            break
+    if deadline_hit:
+        truncated = True
+    return findings, scanned, truncated
+
+
+def analyze_xss_source(
+    root: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> tuple[list[Finding], int]:
+    """Inspect local source code for XSS sinks and unsafe HTML rendering patterns."""
+    findings, scanned, _truncated = _analyze_xss_source_impl(
+        root, cancel_event=cancel_event, deadline=deadline
+    )
     return findings, scanned
 
 
@@ -382,39 +416,57 @@ def _classify_reflection_context(body: str, marker: str) -> str:
     return "html_text_context"
 
 
-def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding], int]:
-    """Optional authorized non-destructive reflection check using harmless alphanumeric marker."""
+def _check_safe_marker_reflection_impl(context: EngineContext) -> tuple[list[Finding], int, bool]:
+    """Optional authorized non-destructive reflection check with deadline truncation flag."""
     findings: list[Finding] = []
     tested = 0
+    truncated = False
     if (
         not context.authorize_active
         or context.offline
         or context.profile not in {ScanProfile.ADVANCED, ScanProfile.DEEP}
         or context.http_snapshot is None
     ):
-        return findings, tested
+        return findings, tested, truncated
 
     parsed = urlparse(context.http_snapshot.final_url)
     params = parse_qsl(parsed.query, keep_blank_values=True)
     if not params:
-        return findings, tested
+        return findings, tested, truncated
 
     asset = context.target.host or context.target.normalized
     marker = f"antxsref{uuid.uuid4().hex[:10]}"
     delay = min(1.0 / max(context.rate_limit_rps, 0.1), 2.0)
     sent_any = False
+    req_timeout_cap = max(0.0, context.timeout)
+
+    def _op_timeout(ceiling: float) -> float | None:
+        rem = context.remaining_seconds()
+        if rem is not None:
+            if rem <= 0:
+                return None
+            return min(rem, req_timeout_cap, ceiling)
+        if req_timeout_cap <= 0:
+            return None
+        return min(req_timeout_cap, ceiling)
+
+    context.check_cancelled()
+    init_dns_timeout = _op_timeout(5.0)
+    init_http_timeout = _op_timeout(10.0)
+    if init_dns_timeout is None or init_http_timeout is None:
+        return findings, tested, context.is_deadline_exceeded()
 
     try:
         transport = create_scoped_http_transport(
             context.scope_manager,
             allow_internal=context.allow_internal,
             verify=True,
-            dns_timeout=min(context.timeout, 5.0),
+            dns_timeout=init_dns_timeout,
             cancel_event=context.cancel_event,
         )
         with httpx.Client(
             transport=transport,
-            timeout=httpx.Timeout(min(context.timeout, 10.0)),
+            timeout=httpx.Timeout(init_http_timeout),
             follow_redirects=False,
             verify=True,
             trust_env=False,
@@ -422,6 +474,9 @@ def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding],
         ) as client:
             for idx, (param_name, _old_val) in enumerate(params[:5]):
                 context.check_cancelled()
+                if context.is_deadline_exceeded():
+                    truncated = True
+                    break
                 test_params = list(params)
                 test_params[idx] = (param_name, marker)
                 test_url = urlunparse(parsed._replace(query=urlencode(test_params)))
@@ -430,15 +485,33 @@ def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding],
                     test_url,
                     allow_internal=context.allow_internal,
                     resolve_dns=not context.target.is_internal,
+                    deadline=context.deadline,
+                    cancel_event=context.cancel_event,
                 )
                 if not in_scope:
+                    if context.is_deadline_exceeded():
+                        truncated = True
+                        break
                     continue
+                if context.is_deadline_exceeded():
+                    truncated = True
+                    break
                 if sent_any:
-                    time.sleep(delay)
+                    rem = context.remaining_seconds()
+                    sleep_time = min(delay, rem) if rem is not None else delay
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
                     context.check_cancelled()
+                    if context.is_deadline_exceeded():
+                        truncated = True
+                        break
+                req_timeout = _op_timeout(10.0)
+                if req_timeout is None:
+                    truncated = context.is_deadline_exceeded()
+                    break
                 sent_any = True
                 tested += 1
-                resp = client.get(test_url)
+                resp = client.get(test_url, timeout=httpx.Timeout(req_timeout))
                 if "html" not in resp.headers.get("content-type", "").lower():
                     continue
                 ref_ctx = _classify_reflection_context(resp.text[:150_000], marker)
@@ -480,8 +553,16 @@ def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding],
                         )
                     )
     except (httpx.HTTPError, ScopeError):
-        return findings, tested
+        if context.is_deadline_exceeded():
+            truncated = True
+        return findings, tested, truncated
 
+    return findings, tested, truncated
+
+
+def check_safe_marker_reflection(context: EngineContext) -> tuple[list[Finding], int]:
+    """Optional authorized non-destructive reflection check using harmless alphanumeric marker."""
+    findings, tested, _truncated = _check_safe_marker_reflection_impl(context)
     return findings, tested
 
 
@@ -495,19 +576,28 @@ class XssDetectionEngine(DetectionEngine):
         start = time.monotonic()
         findings: list[Finding] = []
         metadata: dict[str, object] = {}
+        warnings: list[str] = []
 
         if context.target.target_type == TargetType.LOCAL_PATH:
-            src_findings, scanned = analyze_xss_source(
-                Path(context.target.normalized), cancel_event=context.cancel_event
+            src_findings, scanned, truncated = _analyze_xss_source_impl(
+                Path(context.target.normalized),
+                cancel_event=context.cancel_event,
+                deadline=context.deadline,
             )
             findings.extend(src_findings)
             metadata["scanned_files"] = scanned
+            if truncated:
+                metadata["truncated_by_deadline"] = True
+                warnings.append(
+                    "Batas waktu pemindaian tercapai; analisis XSS kode sumber dihentikan lebih awal (hasil belum lengkap)."
+                )
             return ToolExecutionResult(
                 tool_name=self.name,
                 tool_version=self.version,
                 success=True,
                 duration_seconds=round(time.monotonic() - start, 3),
                 findings=findings,
+                warnings=warnings,
                 metadata=metadata,
             )
 
@@ -520,11 +610,29 @@ class XssDetectionEngine(DetectionEngine):
                 warnings=["Tidak ada respons HTTP untuk analisis XSS pasif."],
             )
 
+        if context.is_deadline_exceeded():
+            return ToolExecutionResult(
+                tool_name=self.name,
+                tool_version=self.version,
+                success=True,
+                duration_seconds=round(time.monotonic() - start, 3),
+                findings=findings,
+                warnings=[
+                    "Batas waktu pemindaian tercapai sebelum analisis XSS dimulai (hasil belum lengkap)."
+                ],
+                metadata={"truncated_by_deadline": True, "safe_marker_params_tested": 0},
+            )
+
         asset = context.target.host or context.target.normalized
         findings.extend(analyze_xss_html_passive(context.http_snapshot, asset=asset))
-        ref_findings, marker_tested = check_safe_marker_reflection(context)
+        ref_findings, marker_tested, truncated = _check_safe_marker_reflection_impl(context)
         findings.extend(ref_findings)
         metadata["safe_marker_params_tested"] = marker_tested
+        if truncated:
+            metadata["truncated_by_deadline"] = True
+            warnings.append(
+                "Batas waktu pemindaian tercapai; pemeriksaan refleksi marker aman dihentikan lebih awal (hasil belum lengkap)."
+            )
 
         return ToolExecutionResult(
             tool_name=self.name,
@@ -532,5 +640,6 @@ class XssDetectionEngine(DetectionEngine):
             success=True,
             duration_seconds=round(time.monotonic() - start, 3),
             findings=findings,
+            warnings=warnings,
             metadata=metadata,
         )

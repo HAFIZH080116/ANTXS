@@ -117,7 +117,7 @@ def test_dns_rebinding_pinning_blocks_second_resolution_to_metadata() -> None:
     rebind_dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))]
 
     with patch(
-        "antxs.security.http_client.socket.getaddrinfo",
+        "antxs.security.dns_resolver.socket.getaddrinfo",
         side_effect=[first_dns, rebind_dns],
     ):
         # First connection pins and dials exact validated public IP (not hostname)

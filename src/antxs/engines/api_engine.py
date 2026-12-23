@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from antxs.core.exceptions import ScanCancelledError
 from antxs.core.models import (
     Confidence,
     Finding,
@@ -21,6 +23,8 @@ from antxs.findings.normalizer import create_finding
 from antxs.security.privacy import is_sensitive_path
 
 TOOL_NAME = "antxs-api-engine"
+# Cap OpenAPI/Swagger input size before read_text() to prevent excessive memory use on huge files.
+MAX_SCHEMA_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 _SENSITIVE_QUERY_NAMES = {
     "password",
@@ -178,27 +182,49 @@ def inspect_jwt_configuration(
     return findings
 
 
-def analyze_openapi_document(doc: dict[str, Any], *, source_label: str) -> list[Finding]:
-    """Validate an OpenAPI 3.x / Swagger 2.0 specification for common security misconfigurations."""
+def _analyze_openapi_impl(
+    doc: dict[str, Any],
+    *,
+    source_label: str,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> tuple[list[Finding], bool]:
+    """Validate an OpenAPI 3.x / Swagger 2.0 specification with deadline/cancel support."""
     findings: list[Finding] = []
+    truncated = False
+
+    def _stopped() -> bool:
+        nonlocal truncated
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError("Analisis skema API dibatalkan oleh pengguna.")
+        if deadline is not None and time.monotonic() >= deadline:
+            truncated = True
+            return True
+        return False
+
+    if _stopped():
+        return findings, True
 
     is_oas3 = "openapi" in doc
     is_swagger2 = "swagger" in doc
     if not is_oas3 and not is_swagger2:
-        return [
-            create_finding(
-                title="Unrecognized API Schema Format",
-                affected_asset=source_label,
-                location=source_label,
-                discovery_tool=TOOL_NAME,
-                severity=Severity.INFORMATIONAL,
-                confidence=Confidence.HIGH,
-                evidence="Key 'openapi' maupun 'swagger' tidak ditemukan.",
-                description="File JSON/YAML tidak mengikuti struktur OpenAPI 3.x atau Swagger 2.0.",
-                impact="Pemeriksaan kebijakan API otomatis terbatas.",
-                remediation="Gunakan spesifikasi OpenAPI 3.0/3.1 resmi untuk audit keamanan API.",
-            )
-        ]
+        return (
+            [
+                create_finding(
+                    title="Unrecognized API Schema Format",
+                    affected_asset=source_label,
+                    location=source_label,
+                    discovery_tool=TOOL_NAME,
+                    severity=Severity.INFORMATIONAL,
+                    confidence=Confidence.HIGH,
+                    evidence="Key 'openapi' maupun 'swagger' tidak ditemukan.",
+                    description="File JSON/YAML tidak mengikuti struktur OpenAPI 3.x atau Swagger 2.0.",
+                    impact="Pemeriksaan kebijakan API otomatis terbatas.",
+                    remediation="Gunakan spesifikasi OpenAPI 3.0/3.1 resmi untuk audit keamanan API.",
+                )
+            ],
+            False,
+        )
 
     # 1. Check server URLs using plaintext HTTP
     servers = doc.get("servers") or []
@@ -310,6 +336,8 @@ def analyze_openapi_document(doc: dict[str, Any], *, source_label: str) -> list[
     paths = doc.get("paths") or {}
     if isinstance(paths, dict):
         for route, path_item in paths.items():
+            if _stopped():
+                break
             if not isinstance(path_item, dict):
                 continue
             low_route = str(route).lower()
@@ -336,6 +364,8 @@ def analyze_openapi_document(doc: dict[str, Any], *, source_label: str) -> list[
                 )
 
             for method, op in path_item.items():
+                if _stopped():
+                    break
                 if method.lower() not in {
                     "get",
                     "post",
@@ -539,12 +569,49 @@ def analyze_openapi_document(doc: dict[str, Any], *, source_label: str) -> list[
                     )
                 )
 
+            if truncated:
+                break
+
+    return findings, truncated
+
+
+def analyze_openapi_document(
+    doc: dict[str, Any],
+    *,
+    source_label: str,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> list[Finding]:
+    """Validate an OpenAPI 3.x / Swagger 2.0 specification for common security misconfigurations."""
+    findings, _truncated = _analyze_openapi_impl(
+        doc,
+        source_label=source_label,
+        cancel_event=cancel_event,
+        deadline=deadline,
+    )
     return findings
 
 
-def run_api_schema_scan(target: ResolvedTarget) -> ToolExecutionResult:
+def run_api_schema_scan(
+    target: ResolvedTarget,
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> ToolExecutionResult:
     """Inspect a local OpenAPI/Swagger file cleanly without external network calls."""
     start = time.monotonic()
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScanCancelledError("Analisis skema API dibatalkan sebelum file dibaca.")
+    if deadline is not None and time.monotonic() >= deadline:
+        return ToolExecutionResult(
+            tool_name=TOOL_NAME,
+            tool_version="builtin-1.0",
+            success=True,
+            duration_seconds=round(time.monotonic() - start, 3),
+            warnings=["Batas waktu analisis skema API tercapai sebelum file dibaca."],
+            metadata={"truncated_by_deadline": True},
+        )
+
     path = Path(target.normalized)
     if not path.is_file():
         return ToolExecutionResult(
@@ -563,7 +630,41 @@ def run_api_schema_scan(target: ResolvedTarget) -> ToolExecutionResult:
         )
 
     try:
+        file_size = path.stat().st_size
+        if file_size > MAX_SCHEMA_BYTES:
+            return ToolExecutionResult(
+                tool_name=TOOL_NAME,
+                tool_version="builtin-1.0",
+                success=False,
+                duration_seconds=round(time.monotonic() - start, 3),
+                error_message=(
+                    f"Ukuran file skema API ({file_size} byte) melebihi batas maksimum "
+                    f"({MAX_SCHEMA_BYTES} byte / 5 MiB)."
+                ),
+            )
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError("Analisis skema API dibatalkan sebelum file dibaca.")
+        if deadline is not None and time.monotonic() >= deadline:
+            return ToolExecutionResult(
+                tool_name=TOOL_NAME,
+                tool_version="builtin-1.0",
+                success=True,
+                duration_seconds=round(time.monotonic() - start, 3),
+                warnings=["Batas waktu analisis skema API tercapai sebelum file dibaca."],
+                metadata={"schema_file": str(path), "truncated_by_deadline": True},
+            )
         raw = path.read_text(encoding="utf-8")
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError("Analisis skema API dibatalkan sebelum parsing.")
+        if deadline is not None and time.monotonic() >= deadline:
+            return ToolExecutionResult(
+                tool_name=TOOL_NAME,
+                tool_version="builtin-1.0",
+                success=True,
+                duration_seconds=round(time.monotonic() - start, 3),
+                warnings=["Batas waktu analisis skema API tercapai sebelum parsing."],
+                metadata={"schema_file": str(path), "truncated_by_deadline": True},
+            )
         doc = json.loads(raw) if path.suffix.lower() == ".json" else yaml.safe_load(raw)
         if not isinstance(doc, dict):
             raise ValueError("Root dokumen harus berupa objek JSON/YAML.")
@@ -576,12 +677,27 @@ def run_api_schema_scan(target: ResolvedTarget) -> ToolExecutionResult:
             error_message=f"Gagal mem-parse skema API {path.name}: {exc}",
         )
 
-    findings = analyze_openapi_document(doc, source_label=path.name)
+    findings, truncated = _analyze_openapi_impl(
+        doc,
+        source_label=path.name,
+        cancel_event=cancel_event,
+        deadline=deadline,
+    )
+    warnings: list[str] = []
+    if truncated:
+        warnings.append(
+            "Batas waktu analisis skema API tercapai; sebagian route/operation tidak dianalisis (hasil belum lengkap)."
+        )
     return ToolExecutionResult(
         tool_name=TOOL_NAME,
         tool_version="builtin-1.0",
         success=True,
         duration_seconds=round(time.monotonic() - start, 3),
         findings=findings,
-        metadata={"schema_file": str(path), "paths_count": len(doc.get("paths") or {})},
+        warnings=warnings,
+        metadata={
+            "schema_file": str(path),
+            "paths_count": len(doc.get("paths") or {}),
+            "truncated_by_deadline": truncated,
+        },
     )

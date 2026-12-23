@@ -211,7 +211,7 @@ def test_xss_safe_marker_requires_authorization_and_profile() -> None:
         http_snapshot=snap,
     )
 
-    def fake_get(url: str) -> MagicMock:
+    def fake_get(url: str, **_kwargs: object) -> MagicMock:
         assert "<script" not in url.lower()
         assert "antxsref" in url
         marker_val = url.split("q=")[1].split("&")[0]

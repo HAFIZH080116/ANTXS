@@ -27,6 +27,10 @@ from antxs.security.scope import ScopeManager
 TOOL_NAME = "antxs-tls"
 
 
+def _remaining_timeout(deadline: float) -> float:
+    return deadline - time.monotonic()
+
+
 def _resolve_pinned_tls_ip(
     host: str,
     port: int,
@@ -52,17 +56,20 @@ def _resolve_pinned_tls_ip(
         return str(literal_ip)
 
     if scope_manager is None:
-        return clean_host
+        raise ScopeError("Resolusi hostname TLS memerlukan scope_manager eksplisit (fail-closed).")
 
     if clean_host == "localhost":
         if not allow_internal:
             raise ScopeError("Koneksi TLS menuju localhost diblokir secara default.")
         return "127.0.0.1"
 
+    if timeout <= 0:
+        raise ScopeError(f"Batas waktu resolusi DNS TLS habis untuk {clean_host}.")
+
     infos = resolve_host_bounded(
         clean_host,
         port,
-        timeout=max(0.05, min(timeout, 5.0)),
+        timeout=min(timeout, 5.0),
         cancel_event=cancel_event,
     )
     validated_ips: list[str] = []
@@ -89,9 +96,13 @@ def run_tls_inspection(
     scope_manager: ScopeManager | None = None,
     allow_internal: bool | None = None,
     cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
 ) -> ToolExecutionResult:
     """Inspect TLS protocol version, cipher, and X.509 certificate hygiene."""
     start = time.monotonic()
+    local_deadline = start + max(0.0, timeout)
+    effective_deadline = min(local_deadline, deadline) if deadline is not None else local_deadline
+
     host = target.host
     if not host:
         return ToolExecutionResult(
@@ -111,6 +122,20 @@ def run_tls_inspection(
             warnings=["Target menggunakan HTTP polos (port 80); inspeksi TLS dilewati."],
         )
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScanCancelledError("Inspeksi TLS dibatalkan sebelum resolusi DNS.")
+
+    rem = _remaining_timeout(effective_deadline)
+    if rem <= 0:
+        return ToolExecutionResult(
+            tool_name=TOOL_NAME,
+            tool_version="builtin-1.0",
+            success=False,
+            duration_seconds=round(time.monotonic() - start, 3),
+            warnings=["Batas waktu inspeksi TLS tercapai sebelum koneksi dimulai."],
+            error_message="Batas waktu inspeksi TLS habis sebelum koneksi dimulai.",
+        )
+
     effective_internal = target.is_internal if allow_internal is None else allow_internal
     try:
         pinned_ip = _resolve_pinned_tls_ip(
@@ -118,7 +143,7 @@ def run_tls_inspection(
             port,
             scope_manager=scope_manager,
             allow_internal=effective_internal,
-            timeout=timeout,
+            timeout=rem,
             cancel_event=cancel_event,
         )
     except ScopeError as exc:
@@ -140,16 +165,38 @@ def run_tls_inspection(
     cipher_name: str | None = None
     verified = True
 
+    rem = _remaining_timeout(effective_deadline)
+    if rem <= 0:
+        return ToolExecutionResult(
+            tool_name=TOOL_NAME,
+            tool_version="builtin-1.0",
+            success=False,
+            duration_seconds=round(time.monotonic() - start, 3),
+            warnings=["Batas waktu inspeksi TLS tercapai setelah resolusi DNS."],
+            error_message="Batas waktu inspeksi TLS habis sebelum koneksi TCP dimulai.",
+        )
+
     ctx = ssl.create_default_context()
     try:
-        with (
-            socket.create_connection((pinned_ip, port), timeout=timeout) as raw_sock,
-            ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock,
-        ):
-            tls_version = tls_sock.version()
-            cipher_info = tls_sock.cipher()
-            cipher_name = cipher_info[0] if cipher_info else None
-            cert_der = tls_sock.getpeercert(binary_form=True)
+        with socket.create_connection((pinned_ip, port), timeout=rem) as raw_sock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ScanCancelledError("Inspeksi TLS dibatalkan sebelum handshake TLS.")
+            hs_rem = _remaining_timeout(effective_deadline)
+            if hs_rem <= 0:
+                return ToolExecutionResult(
+                    tool_name=TOOL_NAME,
+                    tool_version="builtin-1.0",
+                    success=False,
+                    duration_seconds=round(time.monotonic() - start, 3),
+                    warnings=["Batas waktu inspeksi TLS tercapai sebelum handshake TLS."],
+                    error_message="Batas waktu inspeksi TLS habis sebelum handshake TLS.",
+                )
+            raw_sock.settimeout(hs_rem)
+            with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                tls_version = tls_sock.version()
+                cipher_info = tls_sock.cipher()
+                cipher_name = cipher_info[0] if cipher_info else None
+                cert_der = tls_sock.getpeercert(binary_form=True)
     except ssl.SSLCertVerificationError as exc:
         verified = False
         findings.append(
@@ -178,20 +225,35 @@ def run_tls_inspection(
             raise ScanCancelledError(
                 "Inspeksi TLS dibatalkan sebelum verifikasi ulang sertifikat."
             ) from exc
-        try:
-            unverified_ctx = ssl.create_default_context()
-            unverified_ctx.check_hostname = False
-            unverified_ctx.verify_mode = ssl.CERT_NONE
-            with (
-                socket.create_connection((pinned_ip, port), timeout=timeout) as raw_sock,
-                unverified_ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock,
-            ):
-                tls_version = tls_sock.version()
-                cipher_info = tls_sock.cipher()
-                cipher_name = cipher_info[0] if cipher_info else None
-                cert_der = tls_sock.getpeercert(binary_form=True)
-        except OSError:
-            pass
+        fb_rem = _remaining_timeout(effective_deadline)
+        if fb_rem <= 0:
+            warnings.append(
+                "Batas waktu inspeksi TLS tercapai; inspeksi detail sertifikat lanjutan dilewati."
+            )
+        else:
+            try:
+                unverified_ctx = ssl.create_default_context()
+                unverified_ctx.check_hostname = False
+                unverified_ctx.verify_mode = ssl.CERT_NONE
+                with socket.create_connection((pinned_ip, port), timeout=fb_rem) as raw_sock:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ScanCancelledError(
+                            "Inspeksi TLS dibatalkan sebelum handshake sertifikat lanjutan."
+                        ) from exc
+                    fb_hs_rem = _remaining_timeout(effective_deadline)
+                    if fb_hs_rem <= 0:
+                        warnings.append(
+                            "Batas waktu inspeksi TLS tercapai sebelum handshake sertifikat lanjutan."
+                        )
+                    else:
+                        raw_sock.settimeout(fb_hs_rem)
+                        with unverified_ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                            tls_version = tls_sock.version()
+                            cipher_info = tls_sock.cipher()
+                            cipher_name = cipher_info[0] if cipher_info else None
+                            cert_der = tls_sock.getpeercert(binary_form=True)
+            except OSError:
+                pass
     except (OSError, ssl.SSLError) as exc:
         return ToolExecutionResult(
             tool_name=TOOL_NAME,

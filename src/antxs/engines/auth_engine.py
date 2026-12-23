@@ -94,12 +94,23 @@ _AUTH_RULES: tuple[tuple[str, re.Pattern[str], Severity, str, str, list[str]], .
 )
 
 
-def analyze_auth_source(root: Path, *, context: EngineContext) -> list[Finding]:
-    """Statically inspect authentication, password policy, reset token, and JWT configuration."""
+def _analyze_auth_source_impl(root: Path, *, context: EngineContext) -> tuple[list[Finding], bool]:
+    """Statically inspect authentication configuration with deadline truncation tracking."""
     findings: list[Finding] = []
-    for path, rel, source in iter_safe_source_files(root, cancel_event=context.cancel_event):
+    deadline_hit: list[bool] = []
+    truncated = False
+    for path, rel, source in iter_safe_source_files(
+        root,
+        cancel_event=context.cancel_event,
+        deadline=context.deadline,
+        deadline_hit=deadline_hit,
+    ):
         lang = detect_language_tag(path)
         for lineno, line in enumerate(source.splitlines(), start=1):
+            context.check_cancelled()
+            if context.is_deadline_exceeded():
+                truncated = True
+                break
             for title, pattern, sev, desc, rem, cwes in _AUTH_RULES:
                 if pattern.search(line):
                     findings.append(
@@ -121,6 +132,16 @@ def analyze_auth_source(root: Path, *, context: EngineContext) -> list[Finding]:
                             cwe_ids=cwes,
                         )
                     )
+        if truncated:
+            break
+    if deadline_hit:
+        truncated = True
+    return findings, truncated
+
+
+def analyze_auth_source(root: Path, *, context: EngineContext) -> list[Finding]:
+    """Statically inspect authentication, password policy, reset token, and JWT configuration."""
+    findings, _truncated = _analyze_auth_source_impl(root, context=context)
     return findings
 
 
@@ -133,13 +154,24 @@ class AuthSecurityEngine(DetectionEngine):
     def run(self, context: EngineContext) -> ToolExecutionResult:
         start = time.monotonic()
         if context.target.target_type == TargetType.LOCAL_PATH:
-            findings = analyze_auth_source(Path(context.target.normalized), context=context)
+            findings, truncated = _analyze_auth_source_impl(
+                Path(context.target.normalized), context=context
+            )
+            warnings: list[str] = []
+            metadata: dict[str, object] = {}
+            if truncated:
+                metadata["truncated_by_deadline"] = True
+                warnings.append(
+                    "Batas waktu pemindaian tercapai; analisis autentikasi kode sumber dihentikan lebih awal (hasil belum lengkap)."
+                )
             return ToolExecutionResult(
                 tool_name=self.name,
                 tool_version=self.version,
                 success=True,
                 duration_seconds=round(time.monotonic() - start, 3),
                 findings=findings,
+                warnings=warnings,
+                metadata=metadata,
             )
 
         if context.http_snapshot is not None:

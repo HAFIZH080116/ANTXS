@@ -16,6 +16,7 @@ from cryptography.x509.oid import NameOID
 
 from antxs.core.models import ResolvedTarget, Severity, TargetType
 from antxs.engines.tls_engine import run_tls_inspection
+from antxs.security.scope import ScopeManager
 
 
 def _build_cert_der(
@@ -73,11 +74,13 @@ def test_builtin_tls_verified_handshake_metadata_and_disclaimer() -> None:
         port=443,
     )
 
+    fake_dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
     with (
+        patch("antxs.engines.tls_engine.resolve_host_bounded", return_value=fake_dns),
         patch("antxs.engines.tls_engine.ssl.create_default_context", return_value=ssl_ctx),
         patch("antxs.engines.tls_engine.socket.create_connection", return_value=raw_sock),
     ):
-        res = run_tls_inspection(target, timeout=5.0)
+        res = run_tls_inspection(target, timeout=5.0, scope_manager=ScopeManager())
 
     assert res.success is True
     assert len(res.findings) == 1
@@ -123,12 +126,14 @@ def test_builtin_tls_deprecated_handshake_and_cert_findings_methods() -> None:
         port=8443,
     )
 
+    fake_dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 8443))]
     with (
+        patch("antxs.engines.tls_engine.resolve_host_bounded", return_value=fake_dns),
         patch("antxs.engines.tls_engine.ssl.create_default_context", return_value=ssl_ctx),
         patch("antxs.engines.tls_engine.socket.create_connection", return_value=raw_sock),
         patch("antxs.engines.tls_engine.x509.load_der_x509_certificate", return_value=mock_cert),
     ):
-        res = run_tls_inspection(target, timeout=5.0)
+        res = run_tls_inspection(target, timeout=5.0, scope_manager=ScopeManager())
 
     assert res.success is True
     assert all(f.category == "tls" for f in res.findings)

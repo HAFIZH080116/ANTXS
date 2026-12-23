@@ -100,12 +100,25 @@ _INVALIDATE_RE = re.compile(
 )
 
 
-def analyze_session_source(root: Path, *, context: EngineContext) -> list[Finding]:
-    """Inspect local source code for session lifecycle, fixation, and cookie config indicators."""
+def _analyze_session_source_impl(
+    root: Path, *, context: EngineContext
+) -> tuple[list[Finding], bool]:
+    """Inspect local source code for session lifecycle with deadline truncation tracking."""
     findings: list[Finding] = []
-    for path, rel, source in iter_safe_source_files(root, cancel_event=context.cancel_event):
+    deadline_hit: list[bool] = []
+    truncated = False
+    for path, rel, source in iter_safe_source_files(
+        root,
+        cancel_event=context.cancel_event,
+        deadline=context.deadline,
+        deadline_hit=deadline_hit,
+    ):
         lang = detect_language_tag(path)
         for lineno, line in enumerate(source.splitlines(), start=1):
+            context.check_cancelled()
+            if context.is_deadline_exceeded():
+                truncated = True
+                break
             for title, pattern, sev, desc, rem, cwes in _SESSION_CODE_RULES:
                 if pattern.search(line):
                     if "placeholder" in line.lower() or "example" in line.lower():
@@ -129,6 +142,13 @@ def analyze_session_source(root: Path, *, context: EngineContext) -> list[Findin
                             cwe_ids=cwes,
                         )
                     )
+        if truncated:
+            break
+
+        context.check_cancelled()
+        if context.is_deadline_exceeded():
+            truncated = True
+            break
 
         # Heuristic fixation check: login handler present without session regeneration call in same file
         if lang in {"python", "javascript", "typescript", "php"}:
@@ -178,6 +198,14 @@ def analyze_session_source(root: Path, *, context: EngineContext) -> list[Findin
                         cwe_ids=["CWE-613"],
                     )
                 )
+    if deadline_hit:
+        truncated = True
+    return findings, truncated
+
+
+def analyze_session_source(root: Path, *, context: EngineContext) -> list[Finding]:
+    """Inspect local source code for session lifecycle, fixation, and cookie config indicators."""
+    findings, _truncated = _analyze_session_source_impl(root, context=context)
     return findings
 
 
@@ -230,13 +258,24 @@ class SessionSecurityEngine(DetectionEngine):
             )
 
         if context.target.target_type == TargetType.LOCAL_PATH:
-            findings = analyze_session_source(Path(context.target.normalized), context=context)
+            findings, truncated = _analyze_session_source_impl(
+                Path(context.target.normalized), context=context
+            )
+            warnings: list[str] = []
+            metadata: dict[str, object] = {}
+            if truncated:
+                metadata["truncated_by_deadline"] = True
+                warnings.append(
+                    "Batas waktu pemindaian tercapai; analisis sesi kode sumber dihentikan lebih awal (hasil belum lengkap)."
+                )
             return ToolExecutionResult(
                 tool_name=self.name,
                 tool_version=self.version,
                 success=True,
                 duration_seconds=round(time.monotonic() - start, 3),
                 findings=findings,
+                warnings=warnings,
+                metadata=metadata,
             )
 
         return ToolExecutionResult(

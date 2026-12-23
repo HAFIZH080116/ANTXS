@@ -234,6 +234,7 @@ def test_orchestrator_deadline_stops_builtin_engines(tmp_path: Path) -> None:
         scan = orch.run_scan(cfg)
 
     assert mock_code.call_count == 0
+    assert scan.status == ScanStatus.PARTIAL
     assert any("batas waktu total" in lim.lower() for lim in scan.limitations)
 
 

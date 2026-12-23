@@ -59,13 +59,26 @@ _MASS_ASSIGN_RE = re.compile(
 )
 
 
-def analyze_access_control_source(root: Path, *, context: EngineContext) -> list[Finding]:
-    """Identify potential missing RBAC/ownership checks and mass-assignment patterns statically."""
+def _analyze_access_control_source_impl(
+    root: Path, *, context: EngineContext
+) -> tuple[list[Finding], bool]:
+    """Identify potential missing RBAC/ownership checks with deadline truncation tracking."""
     findings: list[Finding] = []
-    for path, rel, source in iter_safe_source_files(root, cancel_event=context.cancel_event):
+    deadline_hit: list[bool] = []
+    truncated = False
+    for path, rel, source in iter_safe_source_files(
+        root,
+        cancel_event=context.cancel_event,
+        deadline=context.deadline,
+        deadline_hit=deadline_hit,
+    ):
         lang = detect_language_tag(path)
         lines = source.splitlines()
         for idx, line in enumerate(lines):
+            context.check_cancelled()
+            if context.is_deadline_exceeded():
+                truncated = True
+                break
             lineno = idx + 1
             window = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 10)]).lower()
 
@@ -137,6 +150,16 @@ def analyze_access_control_source(root: Path, *, context: EngineContext) -> list
                         cwe_ids=["CWE-915"],
                     )
                 )
+        if truncated:
+            break
+    if deadline_hit:
+        truncated = True
+    return findings, truncated
+
+
+def analyze_access_control_source(root: Path, *, context: EngineContext) -> list[Finding]:
+    """Identify potential missing RBAC/ownership checks and mass-assignment patterns statically."""
+    findings, _truncated = _analyze_access_control_source_impl(root, context=context)
     return findings
 
 
@@ -159,11 +182,22 @@ class AccessControlEngine(DetectionEngine):
                     "target non-lokal dilewati."
                 ],
             )
-        findings = analyze_access_control_source(Path(context.target.normalized), context=context)
+        findings, truncated = _analyze_access_control_source_impl(
+            Path(context.target.normalized), context=context
+        )
+        warnings: list[str] = []
+        metadata: dict[str, object] = {}
+        if truncated:
+            metadata["truncated_by_deadline"] = True
+            warnings.append(
+                "Batas waktu pemindaian tercapai; analisis kontrol akses kode sumber dihentikan lebih awal (hasil belum lengkap)."
+            )
         return ToolExecutionResult(
             tool_name=self.name,
             tool_version=self.version,
             success=True,
             duration_seconds=round(time.monotonic() - start, 3),
             findings=findings,
+            warnings=warnings,
+            metadata=metadata,
         )
