@@ -12,6 +12,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
 from antxs import __version__
+from antxs.cli.help_formatter import ANTXSHelpGroup
 from antxs.cli.output import (
     console,
     print_banner,
@@ -34,19 +35,25 @@ from antxs.core.models import (
 from antxs.security.scope import ScopeManager, load_scope_file
 
 app = typer.Typer(
+    cls=ANTXSHelpGroup,
     name="antxs",
     help="ANTXS — Unified Cyber Security Assessment Platform (local-first & privacy-first).",
     no_args_is_help=False,
     add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
 )
 
-tools_app = typer.Typer(help="Kelola dan periksa inventaris alat keamanan.")
-report_app = typer.Typer(help="Lihat dan ekspor laporan asesmen lokal.")
-history_app = typer.Typer(help="Kelola riwayat pemindaian lokal.")
-finding_app = typer.Typer(help="Tinjau dan ubah status verifikasi temuan.")
-update_app = typer.Typer(help="Periksa status pembaruan tanpa auto-update tersembunyi.")
-config_app = typer.Typer(help="Kelola konfigurasi YAML lokal ANTXS.")
-scope_app = typer.Typer(help="Validasi target dan file scope sebelum pemindaian.")
+tools_app = typer.Typer(rich_markup_mode=None, help="Kelola dan periksa inventaris alat keamanan.")
+report_app = typer.Typer(rich_markup_mode=None, help="Lihat dan ekspor laporan asesmen lokal.")
+history_app = typer.Typer(rich_markup_mode=None, help="Kelola riwayat pemindaian lokal.")
+finding_app = typer.Typer(rich_markup_mode=None, help="Tinjau dan ubah status verifikasi temuan.")
+update_app = typer.Typer(
+    rich_markup_mode=None, help="Periksa status pembaruan tanpa auto-update tersembunyi."
+)
+config_app = typer.Typer(rich_markup_mode=None, help="Kelola konfigurasi YAML lokal ANTXS.")
+scope_app = typer.Typer(
+    rich_markup_mode=None, help="Validasi target dan file scope sebelum pemindaian."
+)
 
 app.add_typer(tools_app, name="tools")
 app.add_typer(report_app, name="report")
