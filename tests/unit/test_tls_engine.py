@@ -76,6 +76,18 @@ def test_builtin_tls_verified_handshake_metadata_and_disclaimer() -> None:
     with (
         patch("antxs.engines.tls_engine.ssl.create_default_context", return_value=ssl_ctx),
         patch("antxs.engines.tls_engine.socket.create_connection", return_value=raw_sock),
+        patch(
+            "antxs.engines.tls_engine.resolve_host_bounded",
+            return_value=[
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("8.8.8.8", 0),
+                )
+            ],
+        ),
     ):
         res = run_tls_inspection(target, timeout=5.0)
 
@@ -126,6 +138,18 @@ def test_builtin_tls_deprecated_handshake_and_cert_findings_methods() -> None:
     with (
         patch("antxs.engines.tls_engine.ssl.create_default_context", return_value=ssl_ctx),
         patch("antxs.engines.tls_engine.socket.create_connection", return_value=raw_sock),
+        patch(
+            "antxs.engines.tls_engine.resolve_host_bounded",
+            return_value=[
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    socket.IPPROTO_TCP,
+                    "",
+                    ("8.8.8.8", 0),
+                )
+            ],
+        ),
         patch("antxs.engines.tls_engine.x509.load_der_x509_certificate", return_value=mock_cert),
     ):
         res = run_tls_inspection(target, timeout=5.0)

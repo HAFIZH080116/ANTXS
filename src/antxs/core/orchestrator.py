@@ -54,6 +54,17 @@ def _generate_scan_id() -> str:
     return f"scan-{stamp}-{uuid.uuid4().hex[:6]}"
 
 
+def _assign_scan_finding_ids(findings: list[Finding], scan_id: str) -> None:
+    """Assign scan-unique finding IDs while keeping deterministic fingerprints intact."""
+    scan_suffix = scan_id[-6:].upper()
+    for idx, finding in enumerate(findings, start=1):
+        finding.scan_id = scan_id
+        if finding.fingerprint:
+            finding.finding_id = f"ANTXS-{finding.fingerprint[:10].upper()}-{scan_suffix}"
+        else:
+            finding.finding_id = f"ANTXS-{idx:04d}-{scan_suffix}"
+
+
 class ScanOrchestrator:
     """Executes structured, scope-locked, defensive security assessments."""
 
@@ -147,13 +158,18 @@ class ScanOrchestrator:
                 any_tool_failed = True
                 errors.append(f"[{res.tool_name}] {res.error_message}")
 
-        def check_deadline() -> None:
+        def check_deadline() -> bool:
             if cancel_event is not None and cancel_event.is_set():
                 raise ScanCancelledError("Pemindaian dibatalkan oleh pengguna.")
             if (time.monotonic() - start_mono) > config.timeout_seconds:
-                limitations.append(
-                    f"Batas waktu total pemindaian ({config.timeout_seconds}s) tercapai; tahap berikutnya dihentikan."
+                msg = (
+                    f"Batas waktu total pemindaian ({config.timeout_seconds}s) "
+                    "tercapai; tahap berikutnya dihentikan."
                 )
+                if msg not in limitations:
+                    limitations.append(msg)
+                return True
+            return False
 
         status = ScanStatus.RUNNING
         requested_set = (
@@ -184,8 +200,7 @@ class ScanOrchestrator:
         try:
             # 3. Built-in pure-Python defensive engines
             if target.target_type in {TargetType.DOMAIN, TargetType.URL}:
-                if wants("antxs-dns"):
-                    check_deadline()
+                if wants("antxs-dns") and not check_deadline():
                     emit("Engine Bawaan", "Memeriksa postur DNS (SPF, DMARC, CAA)...")
                     record_result(
                         run_dns_hygiene(
@@ -195,11 +210,16 @@ class ScanOrchestrator:
                         )
                     )
 
-                if not config.offline and wants("antxs-tls"):
-                    check_deadline()
+                if not config.offline and wants("antxs-tls") and not check_deadline():
                     emit("Engine Bawaan", "Memeriksa protokol TLS & sertifikat X.509...")
                     record_result(
-                        run_tls_inspection(target, timeout=min(config.per_tool_timeout, 15.0))
+                        run_tls_inspection(
+                            target,
+                            timeout=min(config.per_tool_timeout, 15.0),
+                            scope_manager=locked_mgr,
+                            allow_internal=allow_internal,
+                            cancel_event=cancel_event,
+                        )
                     )
                 elif config.offline and wants("antxs-tls"):
                     tools_skipped.append({"tool": "antxs-tls", "reason": "Mode offline aktif."})
@@ -207,8 +227,7 @@ class ScanOrchestrator:
                 need_http = wants("antxs-web-passive") or any(wants(e.name) for e in web_engines)
                 http_snapshot = None
                 snap_err: str | None = None
-                if not config.offline and need_http:
-                    check_deadline()
+                if not config.offline and need_http and not check_deadline():
                     emit("Engine Bawaan", "Mengambil snapshot HTTP pasif (sekali akses)...")
                     http_snapshot, snap_warnings, snap_err = fetch_http_snapshot(
                         target,
@@ -221,8 +240,7 @@ class ScanOrchestrator:
                     if snap_warnings:
                         limitations.extend(f"[antxs-web-passive] {w}" for w in snap_warnings)
 
-                if not config.offline and wants("antxs-web-passive"):
-                    check_deadline()
+                if not config.offline and wants("antxs-web-passive") and not check_deadline():
                     emit("Engine Bawaan", "Inspeksi pasif HTTP (headers, cookies, CORS)...")
                     if http_snapshot is None:
                         record_result(
@@ -267,7 +285,8 @@ class ScanOrchestrator:
                     for eng in web_engines:
                         if not wants(eng.name):
                             continue
-                        check_deadline()
+                        if check_deadline():
+                            break
                         emit("Engine Lanjutan", f"Menjalankan {eng.name}...")
                         record_result(eng.run(eng_ctx))
                 else:
@@ -278,14 +297,12 @@ class ScanOrchestrator:
                             )
 
             elif target.target_type == TargetType.API_SCHEMA:
-                if wants("antxs-api-engine"):
-                    check_deadline()
+                if wants("antxs-api-engine") and not check_deadline():
                     emit("Engine Bawaan", "Menganalisis keamanan skema OpenAPI/Swagger...")
                     record_result(run_api_schema_scan(target))
 
             elif target.target_type == TargetType.LOCAL_PATH:
-                if wants("antxs-code-engine"):
-                    check_deadline()
+                if wants("antxs-code-engine") and not check_deadline():
                     emit("Engine Bawaan", "Memindai kode lokal, pola rahasia, dan Dockerfile...")
                     record_result(run_local_code_scan(target, cancel_event=cancel_event))
                 local_ctx = EngineContext(
@@ -302,7 +319,8 @@ class ScanOrchestrator:
                 for eng in local_engines:
                     if not wants(eng.name):
                         continue
-                    check_deadline()
+                    if check_deadline():
+                        break
                     emit("Engine Lanjutan", f"Menjalankan {eng.name}...")
                     record_result(eng.run(local_ctx))
 
@@ -346,13 +364,7 @@ class ScanOrchestrator:
                 "Menormalisasi, mendeduplikasi, mengorelasikan, dan memprioritaskan temuan...",
             )
             deduped = deduplicate_findings(all_findings)
-            scan_suffix = scan_id[-6:].upper()
-            for idx, finding in enumerate(deduped, start=1):
-                finding.scan_id = scan_id
-                if finding.fingerprint:
-                    finding.finding_id = f"ANTXS-{finding.fingerprint[:10].upper()}-{scan_suffix}"
-                else:
-                    finding.finding_id = f"ANTXS-{idx:04d}-{scan_suffix}"
+            _assign_scan_finding_ids(deduped, scan_id)
             correlated, correlation_groups = correlate_findings(deduped)
             prioritized = prioritize_findings(correlated, external_exposure=not target.is_internal)
 
@@ -372,8 +384,7 @@ class ScanOrchestrator:
             prioritized = prioritize_findings(
                 deduplicate_findings(all_findings), external_exposure=not target.is_internal
             )
-            for f in prioritized:
-                f.scan_id = scan_id
+            _assign_scan_finding_ids(prioritized, scan_id)
 
         finished_wall = datetime.now(UTC)
         duration = round(time.monotonic() - start_mono, 3)

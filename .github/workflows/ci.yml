@@ -100,8 +100,8 @@ jobs:
       - name: Run Bandit security scan
         run: bandit -r src/antxs/
 
-      - name: Run pip-audit dependency vulnerability scan
-        run: pip-audit
+      - name: Run strict dependency audit with temporary risk policy
+        run: python scripts/audit_dependencies.py
 
   secret-scan:
     name: secret-scan

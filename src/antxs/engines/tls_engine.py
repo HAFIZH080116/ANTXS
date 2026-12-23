@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 import ssl
+import threading
 import time
 from datetime import UTC, datetime
 
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
+from antxs.core.exceptions import ScanCancelledError, ScopeError
 from antxs.core.models import (
     Confidence,
     Finding,
@@ -18,11 +21,72 @@ from antxs.core.models import (
     ToolExecutionResult,
 )
 from antxs.findings.normalizer import create_finding
+from antxs.security.http_client import resolve_host_bounded
+from antxs.security.scope import ScopeManager
 
 TOOL_NAME = "antxs-tls"
 
 
-def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> ToolExecutionResult:
+def _resolve_pinned_tls_ip(
+    host: str,
+    port: int,
+    *,
+    scope_manager: ScopeManager | None,
+    allow_internal: bool,
+    timeout: float,
+    cancel_event: threading.Event | None,
+) -> str:
+    """Validate host/IP policy and pin a single DNS resolution before TLS dialing."""
+    clean_host = host.strip().strip("[]").lower().rstrip(".")
+    if not clean_host:
+        raise ScopeError("Hostname TLS kosong.")
+
+    checker = scope_manager if scope_manager is not None else ScopeManager()
+    try:
+        literal_ip = ipaddress.ip_address(clean_host)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        checker._check_ip_policy(literal_ip, allow_internal=allow_internal)
+        return str(literal_ip)
+
+    if clean_host == "localhost":
+        if not allow_internal:
+            raise ScopeError("Koneksi TLS menuju localhost diblokir secara default.")
+        return "127.0.0.1"
+
+    infos = resolve_host_bounded(
+        clean_host,
+        port,
+        timeout=max(0.05, min(timeout, 5.0)),
+        cancel_event=cancel_event,
+    )
+    validated_ips: list[str] = []
+    for info in infos:
+        try:
+            addr_str = str(info[4][0])
+            resolved_ip = ipaddress.ip_address(addr_str)
+        except (IndexError, TypeError, ValueError) as exc:
+            raise ScopeError(
+                f"Hasil resolusi DNS TLS tidak valid untuk {clean_host} (fail-closed)."
+            ) from exc
+        checker._check_ip_policy(resolved_ip, allow_internal=allow_internal)
+        if addr_str not in validated_ips:
+            validated_ips.append(addr_str)
+    if not validated_ips:
+        raise ScopeError(f"Tidak ada alamat IP TLS valid untuk {clean_host}.")
+    return validated_ips[0]
+
+
+def run_tls_inspection(
+    target: ResolvedTarget,
+    *,
+    timeout: float = 10.0,
+    scope_manager: ScopeManager | None = None,
+    allow_internal: bool | None = None,
+    cancel_event: threading.Event | None = None,
+) -> ToolExecutionResult:
     """Inspect TLS protocol version, cipher, and X.509 certificate hygiene."""
     start = time.monotonic()
     host = target.host
@@ -44,6 +108,28 @@ def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> Tool
             warnings=["Target menggunakan HTTP polos (port 80); inspeksi TLS dilewati."],
         )
 
+    effective_internal = target.is_internal if allow_internal is None else allow_internal
+    try:
+        pinned_ip = _resolve_pinned_tls_ip(
+            host,
+            port,
+            scope_manager=scope_manager,
+            allow_internal=effective_internal,
+            timeout=timeout,
+            cancel_event=cancel_event,
+        )
+    except ScopeError as exc:
+        return ToolExecutionResult(
+            tool_name=TOOL_NAME,
+            tool_version="builtin-1.0",
+            success=False,
+            duration_seconds=round(time.monotonic() - start, 3),
+            error_message=f"Koneksi TLS diblokir oleh kebijakan scope: {exc.message}",
+        )
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScanCancelledError("Inspeksi TLS dibatalkan sebelum koneksi.")
+
     findings: list[Finding] = []
     warnings: list[str] = []
     cert_der: bytes | None = None
@@ -54,7 +140,7 @@ def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> Tool
     ctx = ssl.create_default_context()
     try:
         with (
-            socket.create_connection((host, port), timeout=timeout) as raw_sock,
+            socket.create_connection((pinned_ip, port), timeout=timeout) as raw_sock,
             ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock,
         ):
             tls_version = tls_sock.version()
@@ -84,13 +170,17 @@ def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> Tool
                 },
             )
         )
-        # Retrieve certificate metadata read-only for detailed inspection (never sends app data)
+        # Retrieve certificate metadata read-only using the same pinned IP (never sends app data)
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError(
+                "Inspeksi TLS dibatalkan sebelum verifikasi ulang sertifikat."
+            ) from exc
         try:
             unverified_ctx = ssl.create_default_context()
             unverified_ctx.check_hostname = False
             unverified_ctx.verify_mode = ssl.CERT_NONE
             with (
-                socket.create_connection((host, port), timeout=timeout) as raw_sock,
+                socket.create_connection((pinned_ip, port), timeout=timeout) as raw_sock,
                 unverified_ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock,
             ):
                 tls_version = tls_sock.version()
