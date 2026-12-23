@@ -101,7 +101,7 @@ jobs:
         run: bandit -r src/antxs/
 
       - name: Run pip-audit dependency vulnerability scan
-        run: pip-audit
+        run: python scripts/check_pip_audit_policy.py
 
   secret-scan:
     name: secret-scan

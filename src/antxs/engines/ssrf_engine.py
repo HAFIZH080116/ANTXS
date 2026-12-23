@@ -21,6 +21,7 @@ from antxs.engines.base_engine import (
     DetectionEngine,
     EngineContext,
     detect_language_tag,
+    is_deadline_hit,
     iter_safe_source_files,
 )
 from antxs.findings.normalizer import create_finding
@@ -154,24 +155,40 @@ def _scan_python_ssrf_ast(rel: str, source: str, asset: str) -> list[Finding]:
     return findings
 
 
-def analyze_ssrf_source(
-    root: Path, *, cancel_event: threading.Event | None = None
-) -> tuple[list[Finding], int]:
-    """Inspect local source code for SSRF sinks and cloud metadata endpoint references."""
+def _analyze_ssrf_source_impl(
+    root: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> tuple[list[Finding], int, bool]:
+    """Inspect local source code for SSRF sinks with deadline truncation tracking."""
     findings: list[Finding] = []
     scanned = 0
-    for path, rel, source in iter_safe_source_files(root, cancel_event=cancel_event):
+    deadline_hit: list[bool] = []
+    truncated = False
+    for path, rel, source in iter_safe_source_files(
+        root,
+        cancel_event=cancel_event,
+        deadline=deadline,
+        deadline_hit=deadline_hit,
+    ):
         lang = detect_language_tag(path)
         if lang == "text":
             continue
         scanned += 1
         if lang == "python":
             findings.extend(_scan_python_ssrf_ast(rel, source, root.name))
+            if is_deadline_hit(cancel_event=cancel_event, deadline=deadline):
+                truncated = True
+                break
 
         low_source = source.lower()
         has_guard = any(hint in low_source for hint in _ALLOWLIST_HINTS)
 
         for lineno, line in enumerate(source.splitlines(), start=1):
+            if is_deadline_hit(cancel_event=cancel_event, deadline=deadline):
+                truncated = True
+                break
             stripped = line.strip()
             if not stripped or stripped.startswith(("#", "//")):
                 continue
@@ -225,6 +242,23 @@ def analyze_ssrf_source(
                         cwe_ids=["CWE-918"],
                     )
                 )
+        if truncated:
+            break
+    if deadline_hit:
+        truncated = True
+    return findings, scanned, truncated
+
+
+def analyze_ssrf_source(
+    root: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> tuple[list[Finding], int]:
+    """Inspect local source code for SSRF sinks and cloud metadata endpoint references."""
+    findings, scanned, _truncated = _analyze_ssrf_source_impl(
+        root, cancel_event=cancel_event, deadline=deadline
+    )
     return findings, scanned
 
 
@@ -246,14 +280,24 @@ class SsrfDetectionEngine(DetectionEngine):
                     "Deteksi SSRF otomatis hanya dijalankan secara statis pada kode sumber lokal (tanpa callback/metadata eksternal)."
                 ],
             )
-        findings, scanned = analyze_ssrf_source(
-            Path(context.target.normalized), cancel_event=context.cancel_event
+        findings, scanned, truncated = _analyze_ssrf_source_impl(
+            Path(context.target.normalized),
+            cancel_event=context.cancel_event,
+            deadline=context.deadline,
         )
+        metadata: dict[str, object] = {"scanned_files": scanned, "active_metadata_requests": 0}
+        warnings: list[str] = []
+        if truncated:
+            metadata["truncated_by_deadline"] = True
+            warnings.append(
+                "Batas waktu pemindaian tercapai; analisis SSRF kode sumber dihentikan lebih awal (hasil belum lengkap)."
+            )
         return ToolExecutionResult(
             tool_name=self.name,
             tool_version=self.version,
             success=True,
             duration_seconds=round(time.monotonic() - start, 3),
             findings=findings,
-            metadata={"scanned_files": scanned, "active_metadata_requests": 0},
+            warnings=warnings,
+            metadata=metadata,
         )

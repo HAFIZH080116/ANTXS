@@ -21,6 +21,7 @@ from antxs.engines.base_engine import (
     EngineContext,
     HttpSnapshot,
     detect_language_tag,
+    is_deadline_hit,
     iter_safe_source_files,
 )
 from antxs.findings.normalizer import create_finding
@@ -285,21 +286,37 @@ def _scan_python_injection_ast(rel: str, source: str, asset: str) -> list[Findin
     return findings
 
 
-def analyze_injection_source(
-    root: Path, *, cancel_event: threading.Event | None = None
-) -> tuple[list[Finding], int]:
-    """Scan local source files for SQL/ORM/command/SSTI/deserialization indicators."""
+def _analyze_injection_source_impl(
+    root: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> tuple[list[Finding], int, bool]:
+    """Scan local source files with deadline truncation tracking."""
     findings: list[Finding] = []
     scanned = 0
-    for path, rel, source in iter_safe_source_files(root, cancel_event=cancel_event):
+    deadline_hit: list[bool] = []
+    truncated = False
+    for path, rel, source in iter_safe_source_files(
+        root,
+        cancel_event=cancel_event,
+        deadline=deadline,
+        deadline_hit=deadline_hit,
+    ):
         lang = detect_language_tag(path)
         if lang == "text":
             continue
         scanned += 1
         if lang == "python":
             findings.extend(_scan_python_injection_ast(rel, source, root.name))
+            if is_deadline_hit(cancel_event=cancel_event, deadline=deadline):
+                truncated = True
+                break
 
         for lineno, line in enumerate(source.splitlines(), start=1):
+            if is_deadline_hit(cancel_event=cancel_event, deadline=deadline):
+                truncated = True
+                break
             stripped = line.strip()
             if not stripped or stripped.startswith(("#", "//")):
                 continue
@@ -326,6 +343,23 @@ def analyze_injection_source(
                             cwe_ids=cwes,
                         )
                     )
+        if truncated:
+            break
+    if deadline_hit:
+        truncated = True
+    return findings, scanned, truncated
+
+
+def analyze_injection_source(
+    root: Path,
+    *,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> tuple[list[Finding], int]:
+    """Scan local source files for SQL/ORM/command/SSTI/deserialization indicators."""
+    findings, scanned, _truncated = _analyze_injection_source_impl(
+        root, cancel_event=cancel_event, deadline=deadline
+    )
     return findings, scanned
 
 
@@ -369,16 +403,26 @@ class InjectionDetectionEngine(DetectionEngine):
     def run(self, context: EngineContext) -> ToolExecutionResult:
         start = time.monotonic()
         if context.target.target_type == TargetType.LOCAL_PATH:
-            findings, scanned = analyze_injection_source(
-                Path(context.target.normalized), cancel_event=context.cancel_event
+            findings, scanned, truncated = _analyze_injection_source_impl(
+                Path(context.target.normalized),
+                cancel_event=context.cancel_event,
+                deadline=context.deadline,
             )
+            metadata: dict[str, object] = {"scanned_files": scanned}
+            warnings: list[str] = []
+            if truncated:
+                metadata["truncated_by_deadline"] = True
+                warnings.append(
+                    "Batas waktu pemindaian tercapai; analisis injeksi kode sumber dihentikan lebih awal (hasil belum lengkap)."
+                )
             return ToolExecutionResult(
                 tool_name=self.name,
                 tool_version=self.version,
                 success=True,
                 duration_seconds=round(time.monotonic() - start, 3),
                 findings=findings,
-                metadata={"scanned_files": scanned},
+                warnings=warnings,
+                metadata=metadata,
             )
 
         if context.http_snapshot is None:

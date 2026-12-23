@@ -5,14 +5,16 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-import socket
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 import yaml
 
-from antxs.core.exceptions import PrivacyViolationError, ScopeError
+from antxs.core.exceptions import PrivacyViolationError, ScanCancelledError, ScopeError
 from antxs.core.models import ResolvedTarget, ScopeDefinition, TargetType
+from antxs.security.dns_resolver import DEFAULT_DNS_TIMEOUT, resolve_host_bounded
 from antxs.security.privacy import is_sensitive_path
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -187,8 +189,12 @@ class ScopeManager:
         *,
         allow_internal: bool | None = None,
         resolve_dns: bool = False,
+        deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> ResolvedTarget:
         """Validate target syntax, privacy rules, scope allowlist, and IP policy."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError("Pemindaian dibatalkan sebelum validasi target.")
         target = raw_target.strip()
         if not target:
             raise ScopeError(
@@ -298,7 +304,11 @@ class ScopeManager:
                     )
             elif resolve_dns:
                 resolved_ips, is_internal, dns_warn = self._safe_resolve_host(
-                    host, allow_internal=effective_internal
+                    host,
+                    allow_internal=effective_internal,
+                    port=port or (443 if parsed.scheme.lower() == "https" else 80),
+                    deadline=deadline,
+                    cancel_event=cancel_event,
                 )
                 warnings.extend(dns_warn)
 
@@ -408,7 +418,11 @@ class ScopeManager:
                 )
         elif resolve_dns:
             resolved_ips, is_internal, dns_warn = self._safe_resolve_host(
-                host, allow_internal=effective_internal
+                host,
+                allow_internal=effective_internal,
+                port=port or 443,
+                deadline=deadline,
+                cancel_event=cancel_event,
             )
             warnings.extend(dns_warn)
 
@@ -439,31 +453,55 @@ class ScopeManager:
             )
 
     def _safe_resolve_host(
-        self, host: str, *, allow_internal: bool
+        self,
+        host: str,
+        *,
+        allow_internal: bool,
+        port: int = 443,
+        deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[str], bool, list[str]]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError("Validasi target dibatalkan sebelum resolusi DNS.")
+        timeout = DEFAULT_DNS_TIMEOUT
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ScopeError(
+                    f"Batas waktu resolusi DNS habis sebelum validasi {host} (fail-closed)."
+                )
+            timeout = min(DEFAULT_DNS_TIMEOUT, remaining)
+
+        infos = resolve_host_bounded(
+            host,
+            port,
+            timeout=timeout,
+            cancel_event=cancel_event,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError("Validasi target dibatalkan setelah resolusi DNS.")
+
         warnings: list[str] = []
         ips: list[str] = []
         has_internal = False
-        try:
-            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            warnings.append(f"Resolusi DNS gagal untuk {host}: {exc}")
-            return [], False, warnings
-
         seen: set[str] = set()
         for info in infos:
-            addr_str = str(info[4][0])
+            try:
+                addr_str = str(info[4][0])
+                ip_obj = ipaddress.ip_address(addr_str)
+            except (IndexError, TypeError, ValueError) as exc:
+                raise ScopeError(
+                    f"Hasil resolusi DNS tidak valid untuk {host} (fail-closed)."
+                ) from exc
             if addr_str in seen:
                 continue
             seen.add(addr_str)
-            try:
-                ip_obj = ipaddress.ip_address(addr_str)
-            except ValueError:
-                continue
             self._check_ip_policy(ip_obj, allow_internal=allow_internal)
             if _is_internal_ip(ip_obj):
                 has_internal = True
             ips.append(addr_str)
+        if not ips:
+            raise ScopeError(f"Tidak ada alamat IP valid yang teresolusi untuk {host}.")
         return ips, has_internal, warnings
 
     def _enforce_allowlist(self, target: ResolvedTarget) -> None:
@@ -529,6 +567,8 @@ class ScopeManager:
         *,
         allow_internal: bool | None = None,
         resolve_dns: bool = False,
+        deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[bool, str]:
         """Ensure HTTP redirects never silently expand target scope or hit internal/metadata IPs."""
         if not redirect_url or any(ch in redirect_url for ch in ("\r", "\n", "\x00")):
@@ -569,7 +609,12 @@ class ScopeManager:
                 return False, "Redirect menuju localhost diblokir secara default."
             if resolve_dns:
                 try:
-                    self._safe_resolve_host(redir_host, allow_internal=effective_internal)
+                    self._safe_resolve_host(
+                        redir_host,
+                        allow_internal=effective_internal,
+                        deadline=deadline,
+                        cancel_event=cancel_event,
+                    )
                 except ScopeError as exc:
                     return False, exc.message
         except ScopeError as exc:

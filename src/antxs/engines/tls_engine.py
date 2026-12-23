@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import ipaddress
 import socket
 import ssl
+import threading
 import time
 from datetime import UTC, datetime
 
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
+from antxs.core.exceptions import ScanCancelledError, ScopeError
 from antxs.core.models import (
     Confidence,
     Finding,
@@ -18,13 +21,88 @@ from antxs.core.models import (
     ToolExecutionResult,
 )
 from antxs.findings.normalizer import create_finding
+from antxs.security.http_client import resolve_host_bounded
+from antxs.security.scope import ScopeManager
 
 TOOL_NAME = "antxs-tls"
 
 
-def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> ToolExecutionResult:
+def _remaining_timeout(deadline: float) -> float:
+    return deadline - time.monotonic()
+
+
+def _resolve_pinned_tls_ip(
+    host: str,
+    port: int,
+    *,
+    scope_manager: ScopeManager | None,
+    allow_internal: bool,
+    timeout: float,
+    cancel_event: threading.Event | None,
+) -> str:
+    """Validate host/IP policy and pin a single DNS resolution before TLS dialing."""
+    clean_host = host.strip().strip("[]").lower().rstrip(".")
+    if not clean_host:
+        raise ScopeError("Hostname TLS kosong.")
+
+    checker = scope_manager if scope_manager is not None else ScopeManager()
+    try:
+        literal_ip = ipaddress.ip_address(clean_host)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        checker._check_ip_policy(literal_ip, allow_internal=allow_internal)
+        return str(literal_ip)
+
+    if scope_manager is None:
+        raise ScopeError("Resolusi hostname TLS memerlukan scope_manager eksplisit (fail-closed).")
+
+    if clean_host == "localhost":
+        if not allow_internal:
+            raise ScopeError("Koneksi TLS menuju localhost diblokir secara default.")
+        return "127.0.0.1"
+
+    if timeout <= 0:
+        raise ScopeError(f"Batas waktu resolusi DNS TLS habis untuk {clean_host}.")
+
+    infos = resolve_host_bounded(
+        clean_host,
+        port,
+        timeout=min(timeout, 5.0),
+        cancel_event=cancel_event,
+    )
+    validated_ips: list[str] = []
+    for info in infos:
+        try:
+            addr_str = str(info[4][0])
+            resolved_ip = ipaddress.ip_address(addr_str)
+        except (IndexError, TypeError, ValueError) as exc:
+            raise ScopeError(
+                f"Hasil resolusi DNS TLS tidak valid untuk {clean_host} (fail-closed)."
+            ) from exc
+        checker._check_ip_policy(resolved_ip, allow_internal=allow_internal)
+        if addr_str not in validated_ips:
+            validated_ips.append(addr_str)
+    if not validated_ips:
+        raise ScopeError(f"Tidak ada alamat IP TLS valid untuk {clean_host}.")
+    return validated_ips[0]
+
+
+def run_tls_inspection(
+    target: ResolvedTarget,
+    *,
+    timeout: float = 10.0,
+    scope_manager: ScopeManager | None = None,
+    allow_internal: bool | None = None,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> ToolExecutionResult:
     """Inspect TLS protocol version, cipher, and X.509 certificate hygiene."""
     start = time.monotonic()
+    local_deadline = start + max(0.0, timeout)
+    effective_deadline = min(local_deadline, deadline) if deadline is not None else local_deadline
+
     host = target.host
     if not host:
         return ToolExecutionResult(
@@ -44,6 +122,42 @@ def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> Tool
             warnings=["Target menggunakan HTTP polos (port 80); inspeksi TLS dilewati."],
         )
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScanCancelledError("Inspeksi TLS dibatalkan sebelum resolusi DNS.")
+
+    rem = _remaining_timeout(effective_deadline)
+    if rem <= 0:
+        return ToolExecutionResult(
+            tool_name=TOOL_NAME,
+            tool_version="builtin-1.0",
+            success=False,
+            duration_seconds=round(time.monotonic() - start, 3),
+            warnings=["Batas waktu inspeksi TLS tercapai sebelum koneksi dimulai."],
+            error_message="Batas waktu inspeksi TLS habis sebelum koneksi dimulai.",
+        )
+
+    effective_internal = target.is_internal if allow_internal is None else allow_internal
+    try:
+        pinned_ip = _resolve_pinned_tls_ip(
+            host,
+            port,
+            scope_manager=scope_manager,
+            allow_internal=effective_internal,
+            timeout=rem,
+            cancel_event=cancel_event,
+        )
+    except ScopeError as exc:
+        return ToolExecutionResult(
+            tool_name=TOOL_NAME,
+            tool_version="builtin-1.0",
+            success=False,
+            duration_seconds=round(time.monotonic() - start, 3),
+            error_message=f"Koneksi TLS diblokir oleh kebijakan scope: {exc.message}",
+        )
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScanCancelledError("Inspeksi TLS dibatalkan sebelum koneksi.")
+
     findings: list[Finding] = []
     warnings: list[str] = []
     cert_der: bytes | None = None
@@ -51,16 +165,38 @@ def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> Tool
     cipher_name: str | None = None
     verified = True
 
+    rem = _remaining_timeout(effective_deadline)
+    if rem <= 0:
+        return ToolExecutionResult(
+            tool_name=TOOL_NAME,
+            tool_version="builtin-1.0",
+            success=False,
+            duration_seconds=round(time.monotonic() - start, 3),
+            warnings=["Batas waktu inspeksi TLS tercapai setelah resolusi DNS."],
+            error_message="Batas waktu inspeksi TLS habis sebelum koneksi TCP dimulai.",
+        )
+
     ctx = ssl.create_default_context()
     try:
-        with (
-            socket.create_connection((host, port), timeout=timeout) as raw_sock,
-            ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock,
-        ):
-            tls_version = tls_sock.version()
-            cipher_info = tls_sock.cipher()
-            cipher_name = cipher_info[0] if cipher_info else None
-            cert_der = tls_sock.getpeercert(binary_form=True)
+        with socket.create_connection((pinned_ip, port), timeout=rem) as raw_sock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ScanCancelledError("Inspeksi TLS dibatalkan sebelum handshake TLS.")
+            hs_rem = _remaining_timeout(effective_deadline)
+            if hs_rem <= 0:
+                return ToolExecutionResult(
+                    tool_name=TOOL_NAME,
+                    tool_version="builtin-1.0",
+                    success=False,
+                    duration_seconds=round(time.monotonic() - start, 3),
+                    warnings=["Batas waktu inspeksi TLS tercapai sebelum handshake TLS."],
+                    error_message="Batas waktu inspeksi TLS habis sebelum handshake TLS.",
+                )
+            raw_sock.settimeout(hs_rem)
+            with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                tls_version = tls_sock.version()
+                cipher_info = tls_sock.cipher()
+                cipher_name = cipher_info[0] if cipher_info else None
+                cert_der = tls_sock.getpeercert(binary_form=True)
     except ssl.SSLCertVerificationError as exc:
         verified = False
         findings.append(
@@ -84,21 +220,40 @@ def run_tls_inspection(target: ResolvedTarget, *, timeout: float = 10.0) -> Tool
                 },
             )
         )
-        # Retrieve certificate metadata read-only for detailed inspection (never sends app data)
-        try:
-            unverified_ctx = ssl.create_default_context()
-            unverified_ctx.check_hostname = False
-            unverified_ctx.verify_mode = ssl.CERT_NONE
-            with (
-                socket.create_connection((host, port), timeout=timeout) as raw_sock,
-                unverified_ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock,
-            ):
-                tls_version = tls_sock.version()
-                cipher_info = tls_sock.cipher()
-                cipher_name = cipher_info[0] if cipher_info else None
-                cert_der = tls_sock.getpeercert(binary_form=True)
-        except OSError:
-            pass
+        # Retrieve certificate metadata read-only using the same pinned IP (never sends app data)
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError(
+                "Inspeksi TLS dibatalkan sebelum verifikasi ulang sertifikat."
+            ) from exc
+        fb_rem = _remaining_timeout(effective_deadline)
+        if fb_rem <= 0:
+            warnings.append(
+                "Batas waktu inspeksi TLS tercapai; inspeksi detail sertifikat lanjutan dilewati."
+            )
+        else:
+            try:
+                unverified_ctx = ssl.create_default_context()
+                unverified_ctx.check_hostname = False
+                unverified_ctx.verify_mode = ssl.CERT_NONE
+                with socket.create_connection((pinned_ip, port), timeout=fb_rem) as raw_sock:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ScanCancelledError(
+                            "Inspeksi TLS dibatalkan sebelum handshake sertifikat lanjutan."
+                        ) from exc
+                    fb_hs_rem = _remaining_timeout(effective_deadline)
+                    if fb_hs_rem <= 0:
+                        warnings.append(
+                            "Batas waktu inspeksi TLS tercapai sebelum handshake sertifikat lanjutan."
+                        )
+                    else:
+                        raw_sock.settimeout(fb_hs_rem)
+                        with unverified_ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
+                            tls_version = tls_sock.version()
+                            cipher_info = tls_sock.cipher()
+                            cipher_name = cipher_info[0] if cipher_info else None
+                            cert_der = tls_sock.getpeercert(binary_form=True)
+            except OSError:
+                pass
     except (OSError, ssl.SSLError) as exc:
         return ToolExecutionResult(
             tool_name=TOOL_NAME,

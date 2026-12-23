@@ -75,7 +75,7 @@ def test_scope_rejects_non_ascii_and_redirect_dns_rebinding_to_metadata() -> Non
     assert mgr.is_redirect_in_scope(origin, "http://localhost/admin")[0] is False
 
     fake_addrinfo = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0))]
-    with patch("antxs.security.scope.socket.getaddrinfo", return_value=fake_addrinfo):
+    with patch("antxs.security.dns_resolver.socket.getaddrinfo", return_value=fake_addrinfo):
         ok, reason = mgr.is_redirect_in_scope(origin, "https://example.com/next", resolve_dns=True)
         assert ok is False
         assert "metadata" in reason.lower()
@@ -216,7 +216,13 @@ def test_dns_engine_collects_cname_mx_ns_and_handles_failure() -> None:
     target = ScopeManager().validate_target("example.com")
     fake_addr = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
 
-    def fake_dig(name: str, record_type: str = "TXT", timeout: float = 5.0) -> list[str]:
+    def fake_dig(
+        name: str,
+        record_type: str = "TXT",
+        timeout: float = 5.0,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> list[str]:
         return {
             "CNAME": ["alias.example.com."],
             "MX": ["10 mail.example.com."],
@@ -226,7 +232,7 @@ def test_dns_engine_collects_cname_mx_ns_and_handles_failure() -> None:
         }.get(record_type, [])
 
     with (
-        patch("antxs.engines.dns_engine.socket.getaddrinfo", return_value=fake_addr),
+        patch("antxs.engines.dns_engine.resolve_host_bounded", return_value=fake_addr),
         patch("antxs.engines.dns_engine.shutil.which", return_value="/usr/bin/dig"),
         patch("antxs.engines.dns_engine._query_txt_dig", side_effect=fake_dig),
     ):

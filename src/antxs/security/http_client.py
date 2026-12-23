@@ -19,29 +19,40 @@ from __future__ import annotations
 import inspect
 import ipaddress
 import re
-import socket
 import ssl
 import threading
-import time
 import typing
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 
 import httpcore
 import httpx
 
 from antxs.core.exceptions import ScanCancelledError, ScopeError
+from antxs.security.dns_resolver import (
+    DEFAULT_DNS_TIMEOUT,
+    MAX_CONCURRENT_DNS_LOOKUPS,
+    AddrInfoResult,
+    ResolverFn,
+    resolve_host_bounded,
+)
 from antxs.security.scope import ScopeManager
 
-DEFAULT_DNS_TIMEOUT = 5.0
-MAX_CONCURRENT_DNS_LOOKUPS = 4
 TESTED_HTTPX_RANGE = ">=0.28.0,<0.29.0"
 TESTED_HTTPCORE_RANGE = ">=1.0.0,<1.1.0"
 
-_DNS_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_DNS_LOOKUPS)
 _VERSION_PREFIX_RE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?")
 
-AddrInfoResult = list[tuple[typing.Any, typing.Any, typing.Any, typing.Any, tuple[typing.Any, ...]]]
-ResolverFn = Callable[[str, int], AddrInfoResult]
+__all__ = [
+    "DEFAULT_DNS_TIMEOUT",
+    "MAX_CONCURRENT_DNS_LOOKUPS",
+    "AddrInfoResult",
+    "ResolverFn",
+    "ScopePinnedNetworkBackend",
+    "ScopedHTTPTransport",
+    "check_http_stack_compatibility",
+    "create_scoped_http_transport",
+    "resolve_host_bounded",
+]
 
 
 def _parse_version_tuple(raw: str) -> tuple[int, int, int]:
@@ -71,65 +82,6 @@ def check_http_stack_compatibility() -> None:
     sig = inspect.signature(httpcore.ConnectionPool.__init__)
     if "network_backend" not in sig.parameters:
         raise RuntimeError("httpcore.ConnectionPool tidak mendukung parameter 'network_backend'.")
-
-
-def resolve_host_bounded(
-    host: str,
-    port: int,
-    *,
-    timeout: float = DEFAULT_DNS_TIMEOUT,
-    cancel_event: threading.Event | None = None,
-    resolver: ResolverFn | None = None,
-) -> AddrInfoResult:
-    """Resolve DNS using a semaphore-bounded daemon worker with explicit timeout & cancellation."""
-    if cancel_event is not None and cancel_event.is_set():
-        raise ScanCancelledError("Pemindaian dibatalkan sebelum resolusi DNS.")
-    if timeout <= 0:
-        raise ScopeError("Batas waktu resolusi DNS harus lebih besar dari 0 detik.")
-
-    if not _DNS_SEMAPHORE.acquire(blocking=False):
-        raise ScopeError(
-            "Batas resolusi DNS konkuren tercapai; koneksi ditolak (fail-closed) "
-            "untuk mencegah penumpukan thread resolver."
-        )
-
-    done = threading.Event()
-    result_box: list[AddrInfoResult] = []
-    error_box: list[BaseException] = []
-    fn: ResolverFn = (
-        resolver
-        if resolver is not None
-        else (lambda h, p: socket.getaddrinfo(h, p, type=socket.SOCK_STREAM))
-    )
-
-    def _worker() -> None:
-        try:
-            result_box.append(fn(host, port))
-        except BaseException as exc:  # noqa: BLE001 — re-raised or converted to fail-closed error
-            error_box.append(exc)
-        finally:
-            # Release slot ONLY when libc getaddrinfo actually returns.
-            done.set()
-            _DNS_SEMAPHORE.release()
-
-    worker = threading.Thread(target=_worker, name="antxs-dns-resolver", daemon=True)
-    worker.start()
-
-    deadline = time.monotonic() + timeout
-    while not done.is_set():
-        if cancel_event is not None and cancel_event.is_set():
-            raise ScanCancelledError("Resolusi DNS dibatalkan oleh pengguna.")
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ScopeError(f"Timeout resolusi DNS ({timeout:.1f}s) untuk {host} (fail-closed).")
-        done.wait(timeout=min(0.05, remaining))
-
-    if error_box:
-        err = error_box[0]
-        raise ScopeError(f"Resolusi DNS gagal untuk {host}: {err}") from err
-    if not result_box:
-        raise ScopeError(f"Resolusi DNS tidak mengembalikan hasil untuk {host}.")
-    return result_box[0]
 
 
 class ScopePinnedNetworkBackend(httpcore.NetworkBackend):

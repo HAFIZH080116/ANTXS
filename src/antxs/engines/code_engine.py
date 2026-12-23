@@ -397,6 +397,7 @@ def run_local_code_scan(
     target: ResolvedTarget,
     *,
     cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
 ) -> ToolExecutionResult:
     """Scan local source code safely while skipping sensitive files and redacting all matches."""
     start = time.monotonic()
@@ -414,111 +415,140 @@ def run_local_code_scan(
     warnings: list[str] = []
     scanned_files = 0
     skipped_sensitive = 0
+    deadline_hit = False
+
+    def _check_cancel_and_deadline() -> bool:
+        nonlocal deadline_hit
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelledError("Pemindaian kode sumber dibatalkan.")
+        if deadline is not None and time.monotonic() >= deadline:
+            deadline_hit = True
+            return True
+        return False
 
     candidates: list[Path] = []
     if root.is_file():
         candidates = [root]
     else:
         for dirpath, dirnames, filenames in os.walk(root):
+            if _check_cancel_and_deadline():
+                break
             dirnames[:] = sorted(d for d in dirnames if not is_ignored_scan_dir(d))
             for fname in sorted(filenames):
+                if _check_cancel_and_deadline():
+                    break
                 if len(candidates) >= _MAX_FILES:
                     warnings.append(
                         f"Batas {_MAX_FILES} file tercapai; sebagian file tidak dipindai."
                     )
                     break
                 candidates.append(Path(dirpath) / fname)
-            if len(candidates) >= _MAX_FILES:
+            if deadline_hit or len(candidates) >= _MAX_FILES:
                 break
 
-    for path in candidates:
-        if cancel_event is not None and cancel_event.is_set():
-            raise ScanCancelledError("Pemindaian kode sumber dibatalkan.")
-        if is_sensitive_path(path):
-            skipped_sensitive += 1
-            continue
-        is_dockerfile = path.name.lower() == "dockerfile" or path.name.lower().startswith(
-            "dockerfile."
-        )
-        is_reqs = path.name.lower().startswith("requirements") and path.suffix.lower() == ".txt"
-        if not is_dockerfile and not is_reqs and path.suffix.lower() not in _SCANNABLE_SUFFIXES:
-            continue
-        if path.is_symlink():
-            continue
-        try:
-            if path.stat().st_size > _MAX_FILE_BYTES:
+    if not deadline_hit:
+        for path in candidates:
+            if _check_cancel_and_deadline():
+                break
+            if is_sensitive_path(path):
+                skipped_sensitive += 1
                 continue
-            source = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-
-        scanned_files += 1
-        rel = str(path.relative_to(root)) if root != path else path.name
-
-        # Secret pattern scan (NEVER store raw secret value!)
-        if path.name != ".env.example":
-            for lineno, line in enumerate(source.splitlines(), start=1):
-                for title, pattern, sev in _SECRET_PATTERNS:
-                    match = pattern.search(line)
-                    if not match:
-                        continue
-                    # Ignore obvious dummy/placeholder assignments in docs or examples
-                    matched_str = match.group(1) if match.groups() else match.group(0)
-                    if _looks_like_placeholder(matched_str) or _looks_like_placeholder(line):
-                        continue
-                    findings.append(
-                        create_finding(
-                            title=title,
-                            category="secrets",
-                            context="hardcoded_secret",
-                            detection_method="regex_pattern",
-                            affected_asset=root.name,
-                            location=f"{rel}:{lineno}",
-                            discovery_tool=TOOL_NAME,
-                            severity=sev,
-                            confidence=Confidence.MEDIUM,
-                            evidence=f"Pola kredensial terdeteksi pada baris {lineno} (nilai disamarkan demi keamanan).",
-                            description="Potensi kredensial/token/kunci privat ter-hardcode di kode sumber.",
-                            impact="Kebocoran kredensial dapat memberikan akses tidak sah ke layanan terkait.",
-                            remediation="Pindahkan rahasia ke secret manager atau environment variable lokal yang tidak di-commit, lalu rotasi kunci tersebut.",
-                            cwe_ids=["CWE-798"],
-                        )
-                    )
-
-        if path.suffix.lower() == ".py":
-            findings.extend(_scan_python_ast(path, source, root))
-        lang = detect_language_tag(path)
-        if lang != "text":
-            for lineno, line in enumerate(source.splitlines(), start=1):
-                stripped = line.strip()
-                if not stripped or stripped.startswith(("#", "//")):
+            is_dockerfile = path.name.lower() == "dockerfile" or path.name.lower().startswith(
+                "dockerfile."
+            )
+            is_reqs = path.name.lower().startswith("requirements") and path.suffix.lower() == ".txt"
+            if not is_dockerfile and not is_reqs and path.suffix.lower() not in _SCANNABLE_SUFFIXES:
+                continue
+            if path.is_symlink():
+                continue
+            try:
+                if path.stat().st_size > _MAX_FILE_BYTES:
                     continue
-                for title, cat, ctx, pat, sev, desc, rem, cwes, langs in _EXTRA_CODE_RULES:
-                    if lang in langs and pat.search(line):
+                source = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+
+            scanned_files += 1
+            rel = str(path.relative_to(root)) if root != path else path.name
+
+            # Secret pattern scan (NEVER store raw secret value!)
+            if path.name != ".env.example":
+                for lineno, line in enumerate(source.splitlines(), start=1):
+                    if _check_cancel_and_deadline():
+                        break
+                    for title, pattern, sev in _SECRET_PATTERNS:
+                        match = pattern.search(line)
+                        if not match:
+                            continue
+                        # Ignore obvious dummy/placeholder assignments in docs or examples
+                        matched_str = match.group(1) if match.groups() else match.group(0)
+                        if _looks_like_placeholder(matched_str) or _looks_like_placeholder(line):
+                            continue
                         findings.append(
                             create_finding(
                                 title=title,
-                                category=cat,
-                                context=ctx,
+                                category="secrets",
+                                context="hardcoded_secret",
                                 detection_method="regex_pattern",
                                 affected_asset=root.name,
                                 location=f"{rel}:{lineno}",
                                 discovery_tool=TOOL_NAME,
                                 severity=sev,
-                                confidence=Confidence.LOW,
-                                verification_status=VerificationStatus.POTENTIAL,
-                                evidence=f"Pola {ctx} terdeteksi pada baris {lineno}.",
-                                description=f"{desc} (Deteksi pola statis; bukan bukti eksploitasi).",
-                                impact="Berpotensi melemahkan keamanan file, host, atau konfigurasi aplikasi.",
-                                remediation=rem,
-                                cwe_ids=cwes,
+                                confidence=Confidence.MEDIUM,
+                                evidence=f"Pola kredensial terdeteksi pada baris {lineno} (nilai disamarkan demi keamanan).",
+                                description="Potensi kredensial/token/kunci privat ter-hardcode di kode sumber.",
+                                impact="Kebocoran kredensial dapat memberikan akses tidak sah ke layanan terkait.",
+                                remediation="Pindahkan rahasia ke secret manager atau environment variable lokal yang tidak di-commit, lalu rotasi kunci tersebut.",
+                                cwe_ids=["CWE-798"],
                             )
                         )
-        if is_dockerfile:
-            findings.extend(_scan_dockerfile(path, source, root))
-        if is_reqs:
-            findings.extend(_scan_requirements(path, source, root))
+            if deadline_hit:
+                break
 
+            if path.suffix.lower() == ".py":
+                findings.extend(_scan_python_ast(path, source, root))
+            if _check_cancel_and_deadline():
+                break
+            lang = detect_language_tag(path)
+            if lang != "text":
+                for lineno, line in enumerate(source.splitlines(), start=1):
+                    if _check_cancel_and_deadline():
+                        break
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith(("#", "//")):
+                        continue
+                    for title, cat, ctx, pat, sev, desc, rem, cwes, langs in _EXTRA_CODE_RULES:
+                        if lang in langs and pat.search(line):
+                            findings.append(
+                                create_finding(
+                                    title=title,
+                                    category=cat,
+                                    context=ctx,
+                                    detection_method="regex_pattern",
+                                    affected_asset=root.name,
+                                    location=f"{rel}:{lineno}",
+                                    discovery_tool=TOOL_NAME,
+                                    severity=sev,
+                                    confidence=Confidence.LOW,
+                                    verification_status=VerificationStatus.POTENTIAL,
+                                    evidence=f"Pola {ctx} terdeteksi pada baris {lineno}.",
+                                    description=f"{desc} (Deteksi pola statis; bukan bukti eksploitasi).",
+                                    impact="Berpotensi melemahkan keamanan file, host, atau konfigurasi aplikasi.",
+                                    remediation=rem,
+                                    cwe_ids=cwes,
+                                )
+                            )
+            if deadline_hit:
+                break
+            if is_dockerfile:
+                findings.extend(_scan_dockerfile(path, source, root))
+            if is_reqs:
+                findings.extend(_scan_requirements(path, source, root))
+
+    if deadline_hit:
+        warnings.append(
+            "Batas waktu pemindaian kode tercapai; penelusuran berhenti lebih awal dan hasil belum lengkap."
+        )
     if skipped_sensitive:
         warnings.append(
             f"{skipped_sensitive} file sensitif (.env/key/credentials) dilewati otomatis sesuai kebijakan privasi ANTXS."
@@ -531,5 +561,9 @@ def run_local_code_scan(
         duration_seconds=round(time.monotonic() - start, 3),
         findings=findings,
         warnings=warnings,
-        metadata={"scanned_files": scanned_files, "skipped_sensitive_files": skipped_sensitive},
+        metadata={
+            "scanned_files": scanned_files,
+            "skipped_sensitive_files": skipped_sensitive,
+            "truncated_by_deadline": deadline_hit,
+        },
     )

@@ -340,8 +340,12 @@ def fetch_http_snapshot(
     rate_limit_rps: float = 2.0,
     allow_internal: bool = False,
     cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
 ) -> tuple[HttpSnapshot | None, list[str], str | None]:
     """Perform one safe, scope-locked GET request and return a reusable HttpSnapshot."""
+    start = time.monotonic()
+    local_deadline = start + max(0.0, timeout)
+    effective_deadline = min(local_deadline, deadline) if deadline is not None else local_deadline
     url = _extract_url(target)
     warnings: list[str] = []
     redirect_chain: list[str] = []
@@ -351,17 +355,26 @@ def fetch_http_snapshot(
         if cancel_event is not None and cancel_event.is_set():
             raise ScanCancelledError("Pemindaian web pasif dibatalkan.")
 
+    def _remaining() -> float:
+        return effective_deadline - time.monotonic()
+
+    _check_cancel()
+    initial_rem = _remaining()
+    if initial_rem <= 0:
+        warnings.append("Batas waktu HTTP tercapai sebelum permintaan dimulai.")
+        return None, warnings, f"Batas waktu habis sebelum mengakses {url}."
+
     try:
         transport = create_scoped_http_transport(
             scope_manager,
             allow_internal=allow_internal,
             verify=True,
-            dns_timeout=min(timeout, 5.0),
+            dns_timeout=min(initial_rem, 5.0),
             cancel_event=cancel_event,
         )
         with httpx.Client(
             transport=transport,
-            timeout=httpx.Timeout(min(timeout, 20.0)),
+            timeout=httpx.Timeout(min(initial_rem, 20.0)),
             follow_redirects=False,
             verify=True,
             trust_env=False,
@@ -371,19 +384,39 @@ def fetch_http_snapshot(
             resp: httpx.Response | None = None
             for hop in range(6):
                 _check_cancel()
+                hop_rem = _remaining()
+                if hop_rem <= 0:
+                    warnings.append("Batas waktu tercapai; redirect berikutnya dihentikan.")
+                    break
                 if hop > 0:
-                    time.sleep(min(delay, 2.0))
-                resp = client.get(current_url)
+                    sleep_time = min(delay, 2.0, hop_rem)
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+                    _check_cancel()
+                    hop_rem = _remaining()
+                    if hop_rem <= 0:
+                        warnings.append("Batas waktu tercapai; redirect berikutnya dihentikan.")
+                        break
+                resp = client.get(current_url, timeout=httpx.Timeout(min(hop_rem, 20.0)))
                 if resp.is_redirect and "location" in resp.headers:
+                    _check_cancel()
+                    if _remaining() <= 0:
+                        warnings.append("Batas waktu tercapai; redirect berikutnya dihentikan.")
+                        break
                     next_url = urljoin(current_url, resp.headers["location"])
                     in_scope, reason = scope_manager.is_redirect_in_scope(
                         target,
                         next_url,
                         allow_internal=allow_internal,
                         resolve_dns=not target.is_internal,
+                        deadline=effective_deadline,
+                        cancel_event=cancel_event,
                     )
                     if not in_scope:
                         warnings.append(f"Redirect dihentikan: {reason}")
+                        break
+                    if _remaining() <= 0:
+                        warnings.append("Batas waktu tercapai; redirect berikutnya dihentikan.")
                         break
                     redirect_chain.append(next_url)
                     current_url = next_url
@@ -433,10 +466,13 @@ def run_web_passive_scan(
     rate_limit_rps: float = 2.0,
     allow_internal: bool = False,
     cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
     http_snapshot: HttpSnapshot | None = None,
 ) -> ToolExecutionResult:
     """Perform a safe, read-only passive HTTP inspection adhering strictly to scope."""
     start = time.monotonic()
+    local_deadline = start + max(0.0, timeout)
+    effective_deadline = min(local_deadline, deadline) if deadline is not None else local_deadline
     url = _extract_url(target)
     asset = target.host or target.normalized
     findings: list[Finding] = []
@@ -447,6 +483,9 @@ def run_web_passive_scan(
         if cancel_event is not None and cancel_event.is_set():
             raise ScanCancelledError("Pemindaian web pasif dibatalkan.")
 
+    def _remaining() -> float:
+        return effective_deadline - time.monotonic()
+
     if http_snapshot is None:
         http_snapshot, snap_warnings, snap_err = fetch_http_snapshot(
             target,
@@ -455,6 +494,7 @@ def run_web_passive_scan(
             rate_limit_rps=rate_limit_rps,
             allow_internal=allow_internal,
             cancel_event=cancel_event,
+            deadline=effective_deadline,
         )
         warnings.extend(snap_warnings)
         if http_snapshot is None:
@@ -524,85 +564,120 @@ def run_web_passive_scan(
 
     # Standard / Advanced / Deep: safe OPTIONS check & well-known metadata files (no brute-force)
     if profile in {ScanProfile.STANDARD, ScanProfile.ADVANCED, ScanProfile.DEEP}:
-        try:
-            transport = create_scoped_http_transport(
-                scope_manager,
-                allow_internal=allow_internal,
-                verify=True,
-                dns_timeout=min(timeout, 5.0),
-                cancel_event=cancel_event,
-            )
-            with httpx.Client(
-                transport=transport,
-                timeout=httpx.Timeout(min(timeout, 20.0)),
-                follow_redirects=False,
-                verify=True,
-                trust_env=False,
-                headers={"User-Agent": "ANTXS-Security-Assessment/1.1 (Defensive Local Scanner)"},
-            ) as client:
-                _check_cancel()
-                time.sleep(min(delay, 2.0))
-                try:
-                    opt_resp = client.options(final_url)
-                    allow_hdr = opt_resp.headers.get("allow", "")
-                    risky_methods = [
-                        m
-                        for m in ("TRACE", "TRACK", "DEBUG", "PUT", "DELETE")
-                        if m in allow_hdr.upper()
-                    ]
-                    if risky_methods:
-                        findings.append(
-                            create_finding(
-                                title="Potentially Risky HTTP Methods Advertised",
-                                category="headers",
-                                context="http_methods",
-                                detection_method="passive_http",
-                                affected_asset=asset,
-                                location=final_url,
-                                discovery_tool=TOOL_NAME,
-                                severity=Severity.LOW,
-                                confidence=Confidence.MEDIUM,
-                                evidence=f"Allow: {allow_hdr}",
-                                description=f"Header Allow mencantumkan metode: {', '.join(risky_methods)}.",
-                                impact="Jika tidak dilindungi otorisasi, metode ini memperluas permukaan serangan.",
-                                remediation="Nonaktifkan metode HTTP yang tidak digunakan (khususnya TRACE/TRACK).",
-                                cwe_ids=["CWE-200"],
-                            )
-                        )
-                except httpx.HTTPError:
-                    pass
-
-                _check_cancel()
-                time.sleep(min(delay, 2.0))
-                sec_txt_url = urljoin(final_url, "/.well-known/security.txt")
-                try:
-                    st_resp = client.get(sec_txt_url)
-                    if st_resp.status_code != 200:
-                        findings.append(
-                            create_finding(
-                                title="Missing security.txt Vulnerability Disclosure File",
-                                category="exposure",
-                                context="security_txt",
-                                detection_method="passive_http",
-                                affected_asset=asset,
-                                location=sec_txt_url,
-                                discovery_tool=TOOL_NAME,
-                                severity=Severity.INFORMATIONAL,
-                                confidence=Confidence.HIGH,
-                                evidence=f"GET /.well-known/security.txt -> HTTP {st_resp.status_code}",
-                                description="File /.well-known/security.txt (RFC 9116) tidak ditemukan.",
-                                impact="Tidak ada dampak kerentanan langsung; mempersulit pelaporan kerentanan etis.",
-                                remediation="Tambahkan /.well-known/security.txt dengan kontak keamanan resmi.",
-                                cwe_ids=[],
-                                references=["https://www.rfc-editor.org/rfc/rfc9116"],
-                            )
-                        )
-                except httpx.HTTPError:
-                    pass
-        except (httpx.HTTPError, ScopeError) as exc:
+        _check_cancel()
+        adv_rem = _remaining()
+        if adv_rem <= 0:
             warnings.append(
-                f"Pemeriksaan lanjutan OPTIONS/security.txt dilewati: {redact_text(str(exc), max_length=120)}"
+                "Batas waktu tercapai; pemeriksaan lanjutan OPTIONS/security.txt dilewati."
             )
+        else:
+            try:
+                transport = create_scoped_http_transport(
+                    scope_manager,
+                    allow_internal=allow_internal,
+                    verify=True,
+                    dns_timeout=min(adv_rem, 5.0),
+                    cancel_event=cancel_event,
+                )
+                with httpx.Client(
+                    transport=transport,
+                    timeout=httpx.Timeout(min(adv_rem, 20.0)),
+                    follow_redirects=False,
+                    verify=True,
+                    trust_env=False,
+                    headers={
+                        "User-Agent": "ANTXS-Security-Assessment/1.1 (Defensive Local Scanner)"
+                    },
+                ) as client:
+                    _check_cancel()
+                    opt_rem = _remaining()
+                    if opt_rem > 0:
+                        sleep_opt = min(delay, 2.0, opt_rem)
+                        if sleep_opt > 0:
+                            time.sleep(sleep_opt)
+                        _check_cancel()
+                        opt_rem = _remaining()
+                    if opt_rem <= 0:
+                        warnings.append(
+                            "Batas waktu tercapai; pemeriksaan OPTIONS/security.txt dilewati."
+                        )
+                    else:
+                        try:
+                            opt_resp = client.options(
+                                final_url, timeout=httpx.Timeout(min(opt_rem, 20.0))
+                            )
+                            allow_hdr = opt_resp.headers.get("allow", "")
+                            risky_methods = [
+                                m
+                                for m in ("TRACE", "TRACK", "DEBUG", "PUT", "DELETE")
+                                if m in allow_hdr.upper()
+                            ]
+                            if risky_methods:
+                                findings.append(
+                                    create_finding(
+                                        title="Potentially Risky HTTP Methods Advertised",
+                                        category="headers",
+                                        context="http_methods",
+                                        detection_method="passive_http",
+                                        affected_asset=asset,
+                                        location=final_url,
+                                        discovery_tool=TOOL_NAME,
+                                        severity=Severity.LOW,
+                                        confidence=Confidence.MEDIUM,
+                                        evidence=f"Allow: {allow_hdr}",
+                                        description=f"Header Allow mencantumkan metode: {', '.join(risky_methods)}.",
+                                        impact="Jika tidak dilindungi otorisasi, metode ini memperluas permukaan serangan.",
+                                        remediation="Nonaktifkan metode HTTP yang tidak digunakan (khususnya TRACE/TRACK).",
+                                        cwe_ids=["CWE-200"],
+                                    )
+                                )
+                        except httpx.HTTPError:
+                            pass
+
+                        _check_cancel()
+                        st_rem = _remaining()
+                        if st_rem > 0:
+                            sleep_st = min(delay, 2.0, st_rem)
+                            if sleep_st > 0:
+                                time.sleep(sleep_st)
+                            _check_cancel()
+                            st_rem = _remaining()
+                        if st_rem <= 0:
+                            warnings.append(
+                                "Batas waktu tercapai; pemeriksaan security.txt dilewati."
+                            )
+                        else:
+                            sec_txt_url = urljoin(final_url, "/.well-known/security.txt")
+                            try:
+                                st_resp = client.get(
+                                    sec_txt_url, timeout=httpx.Timeout(min(st_rem, 20.0))
+                                )
+                                if st_resp.status_code != 200:
+                                    findings.append(
+                                        create_finding(
+                                            title="Missing security.txt Vulnerability Disclosure File",
+                                            category="exposure",
+                                            context="security_txt",
+                                            detection_method="passive_http",
+                                            affected_asset=asset,
+                                            location=sec_txt_url,
+                                            discovery_tool=TOOL_NAME,
+                                            severity=Severity.INFORMATIONAL,
+                                            confidence=Confidence.HIGH,
+                                            evidence=f"GET /.well-known/security.txt -> HTTP {st_resp.status_code}",
+                                            description="File /.well-known/security.txt (RFC 9116) tidak ditemukan.",
+                                            impact="Tidak ada dampak kerentanan langsung; mempersulit pelaporan kerentanan etis.",
+                                            remediation="Tambahkan /.well-known/security.txt dengan kontak keamanan resmi.",
+                                            cwe_ids=[],
+                                            references=["https://www.rfc-editor.org/rfc/rfc9116"],
+                                        )
+                                    )
+                            except httpx.HTTPError:
+                                pass
+            except (httpx.HTTPError, ScopeError) as exc:
+                warnings.append(
+                    f"Pemeriksaan lanjutan OPTIONS/security.txt dilewati: {redact_text(str(exc), max_length=120)}"
+                )
 
     return ToolExecutionResult(
         tool_name=TOOL_NAME,
